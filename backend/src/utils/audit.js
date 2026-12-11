@@ -1,6 +1,26 @@
 import { AuditLog } from '../models/AuditLog.js';
 
+const SENSITIVE_KEY_PATTERN = /(password|passcode|token|secret|csrf|mfa|hash|cookie|authorization)/i;
+
+export function sanitizeAuditPayload(value) {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.map(sanitizeAuditPayload);
+  if (typeof value === 'object' && !(value instanceof Date)) {
+    const clean = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (SENSITIVE_KEY_PATTERN.test(k)) {
+        clean[k] = '[REDACTED]';
+      } else {
+        clean[k] = sanitizeAuditPayload(v);
+      }
+    }
+    return clean;
+  }
+  return value;
+}
+
 export async function recordAudit({
+  hostelId = null,
   actor,
   actorUserId = null,
   action,
@@ -13,14 +33,15 @@ export async function recordAudit({
   session = null,
 }) {
   const doc = {
-    actor,
+    hostelId,
+    actor: String(actor || 'System'),
     actorUserId,
     action,
     module,
     recordId: String(recordId),
-    summary,
-    before,
-    after,
+    summary: String(summary || ''),
+    before: sanitizeAuditPayload(before),
+    after: sanitizeAuditPayload(after),
     ip,
     timestamp: new Date(),
   };

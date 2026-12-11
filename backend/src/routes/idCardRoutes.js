@@ -8,7 +8,14 @@ import { Building, Floor, Hostel, Room, Bed } from '../models/Structure.js';
 import { Student } from '../models/Student.js';
 import { recordAudit } from '../utils/audit.js';
 import { AppError } from '../utils/errors.js';
+import { assertSameHostel, assertValidObjectId, assertWardenBuildingScope } from '../utils/scope.js';
 import { generateOpaqueToken, sha256 } from '../utils/security.js';
+import {
+  idCardBlockSchema,
+  idCardBulkSchema,
+  idCardGenerateSchema,
+  idCardReplaceSchema,
+} from '../validators/schemas.js';
 
 export const idCardRouter = express.Router();
 idCardRouter.use(authenticate);
@@ -77,7 +84,7 @@ async function enrichCards(cards) {
 }
 
 async function issueCardForStudent({ student, hostelId, expiryDate, action, reason, actor, session }) {
-  const alloc = await Allocation.findOne({ studentId: student._id, status: 'Active' }).session(session);
+  const alloc = await Allocation.findOne({ studentId: student._id, hostelId, status: 'Active' }).session(session);
   if (!['Approved', 'Active'].includes(student.status) || !alloc) {
     throw new AppError(
       'Student must have an Approved/Active admission and an active room/bed allocation before issuing an ID card.',
@@ -152,14 +159,25 @@ idCardRouter.get(
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN', 'WARDEN'),
   async (req, res) => {
     const query = { hostelId: req.user.hostelId };
-    if (req.query.status && req.query.status !== 'ALL') {
+    if (typeof req.query.status === 'string' && req.query.status && req.query.status !== 'ALL') {
       query.status = req.query.status;
     }
 
     const cards = await StudentIDCard.find(query).sort({ createdAt: -1 }).lean();
     let enriched = await enrichCards(cards);
 
-    if (req.query.search && req.query.search.trim()) {
+    if (req.user.role === 'WARDEN') {
+      const stuBuildingMap = new Map(
+        (await Student.find({ hostelId: req.user.hostelId }, '_id buildingId').lean()).map((s) => [
+          String(s._id),
+          String(s.buildingId || ''),
+        ])
+      );
+      const allowed = (req.user.assignedBuildings || []).map(String);
+      enriched = enriched.filter((c) => allowed.includes(stuBuildingMap.get(String(c.studentId))));
+    }
+
+    if (typeof req.query.search === 'string' && req.query.search.trim()) {
       const q = req.query.search.trim().toLowerCase();
       enriched = enriched.filter(
         (c) =>
@@ -181,12 +199,12 @@ idCardRouter.get(
 );
 
 idCardRouter.get('/my-card', requireRoles('STUDENT'), async (req, res) => {
-  const cards = await StudentIDCard.find({ studentId: req.user.studentId })
+  const cards = await StudentIDCard.find({ studentId: req.user.studentId, hostelId: req.user.hostelId })
     .sort({ createdAt: -1 })
     .lean();
   const enriched = await enrichCards(cards);
   const activeCard = enriched.find((c) => c.status === 'Active') || enriched[0] || null;
-  const history = await CardReplacementHistory.find({ studentId: req.user.studentId })
+  const history = await CardReplacementHistory.find({ studentId: req.user.studentId, hostelId: req.user.hostelId })
     .sort({ timestamp: -1 })
     .lean();
 
@@ -197,18 +215,21 @@ idCardRouter.get(
   '/student/:studentId',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN', 'WARDEN', 'STUDENT'),
   async (req, res) => {
-    if (
-      req.user.role === 'STUDENT' &&
-      String(req.params.studentId) !== String(req.user.studentId)
-    ) {
+    const studentId = assertValidObjectId(req.params.studentId, 'student ID');
+    if (req.user.role === 'STUDENT' && String(studentId) !== String(req.user.studentId)) {
       throw new AppError('Students can only view their own Hostel ID card.', 403, 'FORBIDDEN');
     }
 
-    const cards = await StudentIDCard.find({ studentId: req.params.studentId })
+    const student = await Student.findById(studentId).lean();
+    if (!student) throw new AppError('Student not found.', 404);
+    assertSameHostel(student, req.user);
+    assertWardenBuildingScope(student.buildingId, req.user, 'Access restricted to your assigned building(s).');
+
+    const cards = await StudentIDCard.find({ studentId: student._id, hostelId: req.user.hostelId })
       .sort({ createdAt: -1 })
       .lean();
     const enriched = await enrichCards(cards);
-    const history = await CardReplacementHistory.find({ studentId: req.params.studentId })
+    const history = await CardReplacementHistory.find({ studentId: student._id, hostelId: req.user.hostelId })
       .sort({ timestamp: -1 })
       .lean();
 
@@ -220,12 +241,12 @@ idCardRouter.post(
   '/generate',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
   async (req, res) => {
-    const { studentId, expiryDate } = req.body;
-    if (!studentId) throw new AppError('studentId is required.', 400);
+    const { studentId, expiryDate } = idCardGenerateSchema.parse(req.body);
 
     const created = await withTransaction(async (session) => {
       const student = await Student.findById(studentId).session(session);
       if (!student) throw new AppError('Student not found.', 404);
+      assertSameHostel(student, req.user);
 
       const activeExisting = await StudentIDCard.findOne({
         studentId: student._id,
@@ -250,6 +271,7 @@ idCardRouter.post(
       });
 
       await recordAudit({
+        hostelId: req.user.hostelId,
         actor: req.user.name,
         actorUserId: req.user._id,
         action: 'ID_CARD_GENERATED',
@@ -272,6 +294,7 @@ idCardRouter.post(
   '/bulk-generate',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
   async (req, res) => {
+    const { expiryDate } = idCardBulkSchema.parse(req.body || {});
     const activeAllocations = await Allocation.find({
       hostelId: req.user.hostelId,
       status: 'Active',
@@ -280,11 +303,13 @@ idCardRouter.post(
 
     const students = await Student.find({
       _id: { $in: allocatedStudentIds },
+      hostelId: req.user.hostelId,
       status: { $in: ['Approved', 'Active'] },
     });
 
     const existingActiveCards = await StudentIDCard.find({
       studentId: { $in: allocatedStudentIds },
+      hostelId: req.user.hostelId,
       status: 'Active',
     }).lean();
     const hasActiveSet = new Set(existingActiveCards.map((c) => String(c.studentId)));
@@ -296,7 +321,7 @@ idCardRouter.post(
         issueCardForStudent({
           student,
           hostelId: req.user.hostelId,
-          expiryDate: req.body?.expiryDate,
+          expiryDate,
           action: 'Issued',
           reason: 'Bulk ID card generation',
           actor: req.user,
@@ -307,6 +332,7 @@ idCardRouter.post(
     }
 
     await recordAudit({
+      hostelId: req.user.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'ID_CARDS_BULK_GENERATED',
@@ -324,12 +350,13 @@ idCardRouter.post(
   '/:cardId/block',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
   async (req, res) => {
-    const reason = String(req.body?.reason || '').trim();
-    if (reason.length < 3) throw new AppError('Block reason is required (min 3 characters).', 400);
+    const cardId = assertValidObjectId(req.params.cardId, 'card ID');
+    const { reason } = idCardBlockSchema.parse(req.body);
 
     const updated = await withTransaction(async (session) => {
-      const card = await StudentIDCard.findById(req.params.cardId).session(session);
+      const card = await StudentIDCard.findById(cardId).session(session);
       if (!card) throw new AppError('ID card not found.', 404);
+      assertSameHostel(card, req.user);
       if (card.status === 'Blocked') throw new AppError('ID card is already blocked.', 409);
 
       card.status = 'Blocked';
@@ -359,6 +386,7 @@ idCardRouter.post(
       );
 
       await recordAudit({
+        hostelId: card.hostelId,
         actor: req.user.name,
         actorUserId: req.user._id,
         action: 'ID_CARD_BLOCKED',
@@ -380,20 +408,23 @@ idCardRouter.post(
   '/:cardId/replace',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
   async (req, res) => {
-    const reason = String(req.body?.reason || 'Lost card replacement').trim();
+    const cardId = assertValidObjectId(req.params.cardId, 'card ID');
+    const body = idCardReplaceSchema.parse(req.body || {});
+    const reason = body.reason || 'Lost card replacement';
 
     const replaced = await withTransaction(async (session) => {
-      const oldCard = await StudentIDCard.findById(req.params.cardId).session(session);
+      const oldCard = await StudentIDCard.findById(cardId).session(session);
       if (!oldCard) throw new AppError('Original ID card not found.', 404);
+      assertSameHostel(oldCard, req.user);
+
       const student = await Student.findById(oldCard.studentId).session(session);
       if (!student) throw new AppError('Student not found.', 404);
 
-      oldCard.status = req.body?.markLost === false ? 'Replaced' : 'Lost';
+      oldCard.status = body.markLost === false ? 'Replaced' : 'Lost';
       oldCard.blockReason = reason;
       oldCard.replacementRequested = false;
       await oldCard.save({ session });
 
-      // Immediately revoke all old QR tokens for this student/card
       await QRVerificationToken.updateMany(
         { studentId: student._id, status: 'Active' },
         { status: 'Revoked', revokedAt: new Date(), revokedReason: `Replaced: ${reason}` },
@@ -403,7 +434,7 @@ idCardRouter.post(
       const newIssued = await issueCardForStudent({
         student,
         hostelId: oldCard.hostelId,
-        expiryDate: req.body?.expiryDate || oldCard.expiryDate,
+        expiryDate: body.expiryDate || oldCard.expiryDate,
         action: 'Replaced Lost',
         reason,
         actor: req.user,
@@ -411,6 +442,7 @@ idCardRouter.post(
       });
 
       await recordAudit({
+        hostelId: oldCard.hostelId,
         actor: req.user.name,
         actorUserId: req.user._id,
         action: 'ID_CARD_REPLACED',
@@ -433,11 +465,14 @@ idCardRouter.post(
   '/:cardId/regenerate-qr',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
   async (req, res) => {
-    const reason = String(req.body?.reason || 'Security QR rotation').trim();
+    const cardId = assertValidObjectId(req.params.cardId, 'card ID');
+    const body = idCardReplaceSchema.parse(req.body || {});
+    const reason = body.reason || 'Security QR rotation';
 
     const card = await withTransaction(async (session) => {
-      const target = await StudentIDCard.findById(req.params.cardId).session(session);
+      const target = await StudentIDCard.findById(cardId).session(session);
       if (!target) throw new AppError('ID card not found.', 404);
+      assertSameHostel(target, req.user);
       if (target.status !== 'Active') {
         throw new AppError('Only Active ID cards can regenerate QR tokens.', 400);
       }
@@ -480,6 +515,7 @@ idCardRouter.post(
       );
 
       await recordAudit({
+        hostelId: target.hostelId,
         actor: req.user.name,
         actorUserId: req.user._id,
         action: 'QR_TOKEN_REGENERATED',
@@ -499,12 +535,12 @@ idCardRouter.post(
 );
 
 idCardRouter.post('/my-card/request-replacement', requireRoles('STUDENT'), async (req, res) => {
-  const reason = String(req.body?.reason || '').trim();
-  if (reason.length < 3) {
-    throw new AppError('Please explain why you need a card replacement.', 400);
-  }
+  const { reason } = idCardBlockSchema.parse(req.body);
 
-  const card = await StudentIDCard.findOne({ studentId: req.user.studentId }).sort({ createdAt: -1 });
+  const card = await StudentIDCard.findOne({
+    studentId: req.user.studentId,
+    hostelId: req.user.hostelId,
+  }).sort({ createdAt: -1 });
   if (!card) throw new AppError('No Hostel ID card found for your account.', 404);
 
   card.replacementRequested = true;
@@ -521,6 +557,7 @@ idCardRouter.post('/my-card/request-replacement', requireRoles('STUDENT'), async
   });
 
   await recordAudit({
+    hostelId: card.hostelId,
     actor: req.user.name,
     actorUserId: req.user._id,
     action: 'ID_CARD_REPLACEMENT_REQUESTED',

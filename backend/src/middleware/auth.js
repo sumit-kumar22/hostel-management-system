@@ -1,12 +1,14 @@
+import { env } from '../config/env.js';
 import { Session } from '../models/Session.js';
 import { User } from '../models/User.js';
+import { safeEqual } from '../utils/crypto.js';
 import { AppError } from '../utils/errors.js';
 import { sha256 } from '../utils/security.js';
 
 export const SESSION_COOKIE_NAME = 'hms_sid';
 export const CSRF_COOKIE_NAME = 'hms_csrf';
 
-export async function authenticate(req, _res, next) {
+export async function authenticate(req, res, next) {
   const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
   if (!rawToken) {
     return next(new AppError('Authentication required.', 401, 'UNAUTHORIZED'));
@@ -23,19 +25,34 @@ export async function authenticate(req, _res, next) {
     return next(new AppError('Session expired or invalid.', 401, 'UNAUTHORIZED'));
   }
 
+  const now = Date.now();
+  const lastActivity = session.lastActivityAt ? new Date(session.lastActivityAt).getTime() : session.createdAt.getTime();
+  const idleLimitMs = env.sessionIdleMinutes * 60 * 1000;
+  if (now - lastActivity > idleLimitMs) {
+    session.revokedAt = new Date();
+    await session.save();
+    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    res.clearCookie(CSRF_COOKIE_NAME, { path: '/' });
+    return next(new AppError('Session expired due to inactivity. Please sign in again.', 401, 'SESSION_IDLE_EXPIRED'));
+  }
+
   const user = await User.findById(session.userId).lean();
   if (!user || !user.active) {
     return next(new AppError('Account is inactive or unavailable.', 401, 'UNAUTHORIZED'));
   }
 
-  // CSRF double-submit verification for state-changing requests
+  // CSRF double-submit verification with timing-safe equality for state-changing requests
   const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
   if (mutating) {
     const csrfCookie = req.cookies?.[CSRF_COOKIE_NAME];
     const csrfHeader = req.get('x-csrf-token');
-    if (!csrfCookie || !csrfHeader || csrfCookie !== csrfHeader) {
+    if (!csrfCookie || !csrfHeader || !safeEqual(String(csrfCookie), String(csrfHeader))) {
       return next(new AppError('Invalid or missing CSRF token.', 403, 'CSRF_ERROR'));
     }
+  }
+
+  if (now - lastActivity > 60 * 1000) {
+    await Session.updateOne({ _id: session._id }, { $set: { lastActivityAt: new Date() } });
   }
 
   req.user = user;

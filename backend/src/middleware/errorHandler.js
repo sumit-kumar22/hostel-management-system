@@ -33,6 +33,26 @@ export function errorHandler(err, req, res, _next) {
     });
   }
 
+  if (err?.name === 'CastError') {
+    return res.status(400).json({
+      error: {
+        code: 'INVALID_ID',
+        message: 'Invalid identifier format.',
+        details: [],
+      },
+    });
+  }
+
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({
+      error: {
+        code: 'INVALID_JSON',
+        message: 'Malformed JSON request body.',
+        details: [],
+      },
+    });
+  }
+
   // MongoDB duplicate key
   if (err?.code === 11000) {
     const fields = Object.keys(err.keyPattern || {});

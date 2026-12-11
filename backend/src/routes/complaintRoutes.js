@@ -5,7 +5,8 @@ import { COMPLAINT_TRANSITIONS, Complaint, MaintenanceTask } from '../models/Ope
 import { Student } from '../models/Student.js';
 import { recordAudit } from '../utils/audit.js';
 import { AppError } from '../utils/errors.js';
-import { complaintSchema, complaintTransitionSchema } from '../validators/schemas.js';
+import { assertSameHostel, assertValidObjectId, assertWardenBuildingScope } from '../utils/scope.js';
+import { complaintSchema, complaintTransitionSchema, maintenanceTaskSchema } from '../validators/schemas.js';
 
 export const complaintRouter = express.Router();
 complaintRouter.use(authenticate);
@@ -23,8 +24,12 @@ complaintRouter.get(
       query.$or = [{ assignedTo: req.user.name }, { status: 'Assigned' }];
     }
 
-    if (req.query.status && req.query.status !== 'ALL') query.status = req.query.status;
-    if (req.query.priority && req.query.priority !== 'ALL') query.priority = req.query.priority;
+    if (typeof req.query.status === 'string' && req.query.status && req.query.status !== 'ALL') {
+      query.status = req.query.status;
+    }
+    if (typeof req.query.priority === 'string' && req.query.priority && req.query.priority !== 'ALL') {
+      query.priority = req.query.priority;
+    }
 
     const [items, maintenanceTasks] = await Promise.all([
       Complaint.find(query).populate('studentId', 'name admissionNo').sort({ createdAt: -1 }).lean(),
@@ -52,8 +57,11 @@ complaintRouter.post(
   async (req, res) => {
     const data = complaintSchema.parse(req.body);
     const targetStudentId = req.user.role === 'STUDENT' ? req.user.studentId : data.studentId;
-    const student = await Student.findById(targetStudentId);
+    const validId = assertValidObjectId(targetStudentId, 'studentId');
+
+    const student = await Student.findById(validId);
     if (!student) throw new AppError('Student record not found.', 404);
+    assertSameHostel(student, req.user);
 
     const seq = await getNextSequence('complaint_2026');
     const ticketNumber = `CMP-${100 + seq}`;
@@ -74,6 +82,7 @@ complaintRouter.post(
     });
 
     await recordAudit({
+      hostelId: student.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'COMPLAINT_CREATED',
@@ -91,9 +100,21 @@ complaintRouter.patch(
   '/:id/status',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN', 'WARDEN', 'MAINTENANCE', 'STUDENT'),
   async (req, res) => {
+    const id = assertValidObjectId(req.params.id, 'complaint ID');
     const data = complaintTransitionSchema.parse(req.body);
-    const item = await Complaint.findById(req.params.id);
+    const item = await Complaint.findById(id);
     if (!item) throw new AppError('Complaint not found.', 404);
+    assertSameHostel(item, req.user);
+    assertWardenBuildingScope(item.buildingId, req.user, 'Access restricted to your assigned building(s).');
+
+    if (req.user.role === 'MAINTENANCE') {
+      if (item.assignedTo && item.assignedTo !== req.user.name) {
+        throw new AppError('Ticket is assigned to another maintenance staff member.', 403, 'FORBIDDEN');
+      }
+      if (!['Assigned', 'In Progress'].includes(item.status)) {
+        throw new AppError('Maintenance staff can only work on Assigned or In Progress tickets.', 403, 'FORBIDDEN');
+      }
+    }
 
     if (req.user.role === 'STUDENT') {
       if (String(item.studentId) !== String(req.user.studentId)) {
@@ -130,6 +151,7 @@ complaintRouter.patch(
     await item.save();
 
     await recordAudit({
+      hostelId: item.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'COMPLAINT_STATUS_CHANGED',
@@ -139,7 +161,12 @@ complaintRouter.patch(
       ip: req.ip,
     });
 
-    res.json({ complaint: item });
+    const responseComplaint = item.toObject();
+    if (req.user.role === 'STUDENT') {
+      delete responseComplaint.internalNotes;
+    }
+
+    res.json({ complaint: responseComplaint });
   }
 );
 
@@ -147,13 +174,25 @@ complaintRouter.post(
   '/maintenance-tasks',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN', 'WARDEN', 'MAINTENANCE'),
   async (req, res) => {
+    const data = maintenanceTaskSchema.parse(req.body);
     const task = await MaintenanceTask.create({
       hostelId: req.user.hostelId,
-      title: req.body.title,
-      location: req.body.location,
-      scheduledDate: req.body.scheduledDate,
-      assignedTo: req.body.assignedTo || 'Maintenance Team',
-      notes: req.body.notes || '',
+      title: data.title,
+      location: data.location,
+      scheduledDate: data.scheduledDate,
+      assignedTo: data.assignedTo || 'Maintenance Team',
+      notes: data.notes || '',
+    });
+
+    await recordAudit({
+      hostelId: req.user.hostelId,
+      actor: req.user.name,
+      actorUserId: req.user._id,
+      action: 'MAINTENANCE_TASK_CREATED',
+      module: 'Complaints',
+      recordId: task._id,
+      summary: `Scheduled maintenance task: ${task.title}`,
+      ip: req.ip,
     });
 
     res.status(201).json({ task });

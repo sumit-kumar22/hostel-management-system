@@ -9,6 +9,7 @@ import { Student } from '../models/Student.js';
 import { recordAudit } from '../utils/audit.js';
 import { AppError } from '../utils/errors.js';
 import { buildCsv, sha256 } from '../utils/security.js';
+import { gateMovementSchema, gateVerifySchema } from '../validators/schemas.js';
 
 export const gateRouter = express.Router();
 gateRouter.use(authenticate);
@@ -24,9 +25,9 @@ function todayYmdIST() {
 
 /**
  * 10-point server-side QR & Student Gate Eligibility Verification.
- * Never exposes passwords, phone numbers, addresses, or Aadhaar.
+ * Scoped strictly to req.user.hostelId. Never exposes passwords, phone numbers, addresses, or Aadhaar.
  */
-async function evaluateGateVerification({ qrToken, studentId, intendedDirection = null }) {
+async function evaluateGateVerification({ qrToken, studentId, hostelId, intendedDirection = null }) {
   let tokenDoc = null;
   let card = null;
   let student = null;
@@ -36,12 +37,15 @@ async function evaluateGateVerification({ qrToken, studentId, intendedDirection 
     if (!cleanToken) {
       return { granted: false, reason: 'Invalid QR', student: null, card: null };
     }
-    tokenDoc = await QRVerificationToken.findOne({ tokenHash: sha256(cleanToken) }).lean();
+    tokenDoc = await QRVerificationToken.findOne({
+      tokenHash: sha256(cleanToken),
+      hostelId,
+    }).lean();
     if (!tokenDoc) {
       return { granted: false, reason: 'Invalid QR', student: null, card: null };
     }
-    card = await StudentIDCard.findById(tokenDoc.cardId).lean();
-    student = await Student.findById(tokenDoc.studentId).lean();
+    card = await StudentIDCard.findOne({ _id: tokenDoc.cardId, hostelId }).lean();
+    student = await Student.findOne({ _id: tokenDoc.studentId, hostelId }).lean();
 
     if (!card) {
       return { granted: false, reason: 'Invalid QR', student, card: null };
@@ -53,11 +57,11 @@ async function evaluateGateVerification({ qrToken, studentId, intendedDirection 
       return { granted: false, reason: 'Invalid QR', student, card };
     }
   } else if (studentId) {
-    student = await Student.findById(studentId).lean();
+    student = await Student.findOne({ _id: studentId, hostelId }).lean();
     if (!student) {
       return { granted: false, reason: 'Inactive Student', student: null, card: null };
     }
-    card = await StudentIDCard.findOne({ studentId: student._id }).sort({ createdAt: -1 }).lean();
+    card = await StudentIDCard.findOne({ studentId: student._id, hostelId }).sort({ createdAt: -1 }).lean();
     if (!card) {
       return { granted: false, reason: 'Invalid QR', student, card: null };
     }
@@ -71,18 +75,15 @@ async function evaluateGateVerification({ qrToken, studentId, intendedDirection 
     return { granted: false, reason: 'Invalid QR', student: null, card: null };
   }
 
-  // 1. Student exists
   if (!student) {
     return { granted: false, reason: 'Invalid QR', student: null, card };
   }
 
-  // 4. Card not expired
   const todayStr = todayYmdIST();
   if (card.status === 'Expired' || (card.expiryDate && card.expiryDate < todayStr)) {
     return { granted: false, reason: 'Expired ID Card', student, card };
   }
 
-  // 6 & 8. Student admission status & checkout status
   if (student.status === 'Checked Out') {
     return { granted: false, reason: 'Student Checked Out', student, card };
   }
@@ -90,11 +91,11 @@ async function evaluateGateVerification({ qrToken, studentId, intendedDirection 
     return { granted: false, reason: 'Inactive Student', student, card };
   }
 
-  // 7 & 8. Valid active hostel allocation & not checked out
-  const alloc = await Allocation.findOne({ studentId: student._id, status: 'Active' }).lean();
+  const alloc = await Allocation.findOne({ studentId: student._id, hostelId, status: 'Active' }).lean();
   if (!alloc) {
     const prevCheckout = await Allocation.findOne({
       studentId: student._id,
+      hostelId,
       status: 'Checked Out',
     }).lean();
     return {
@@ -105,7 +106,6 @@ async function evaluateGateVerification({ qrToken, studentId, intendedDirection 
     };
   }
 
-  // 9 & 10. Gate movement sequence check
   const currentState = student.currentGateState || 'INSIDE';
   if (intendedDirection === 'ENTRY' && currentState === 'INSIDE') {
     return { granted: false, reason: 'Invalid Gate Movement', student, card };
@@ -182,9 +182,10 @@ gateRouter.post(
   '/verify-qr',
   requireRoles('SECURITY', 'HOSTEL_ADMIN', 'SUPER_ADMIN'),
   async (req, res) => {
-    const { qrToken, gateLocation, intendedDirection } = req.body || {};
+    const { qrToken, gateLocation, intendedDirection } = gateVerifySchema.parse(req.body || {});
     const result = await evaluateGateVerification({
       qrToken: qrToken ?? '',
+      hostelId: req.user.hostelId,
       intendedDirection,
     });
 
@@ -236,16 +237,16 @@ gateRouter.get(
     const stuIds = students.map((s) => s._id);
 
     const [cardsById, cardsByUnique, allocations] = await Promise.all([
-      StudentIDCard.find({ studentId: { $in: stuIds }, status: 'Active' }).lean(),
+      StudentIDCard.find({ studentId: { $in: stuIds }, hostelId: req.user.hostelId, status: 'Active' }).lean(),
       StudentIDCard.find({ hostelId: req.user.hostelId, hostelUniqueId: regex }).limit(10).lean(),
-      Allocation.find({ studentId: { $in: stuIds }, status: 'Active' }).populate('roomId', 'code').lean(),
+      Allocation.find({ studentId: { $in: stuIds }, hostelId: req.user.hostelId, status: 'Active' }).populate('roomId', 'code').lean(),
     ]);
 
     const extraStuIds = cardsByUnique
       .map((c) => c.studentId)
       .filter((id) => !stuIds.some((s) => String(s) === String(id)));
     const extraStudents = extraStuIds.length
-      ? await Student.find({ _id: { $in: extraStuIds } }).lean()
+      ? await Student.find({ _id: { $in: extraStuIds }, hostelId: req.user.hostelId }).lean()
       : [];
 
     const combined = [...students, ...extraStudents];
@@ -272,7 +273,9 @@ gateRouter.get(
 );
 
 async function handleGateMovement({ req, res, direction }) {
-  const { qrToken, studentId, gateLocation, isCorrection, correctionReason } = req.body || {};
+  const { qrToken, studentId, gateLocation, isCorrection, correctionReason } = gateMovementSchema.parse(
+    req.body || {}
+  );
 
   if (isCorrection && (!correctionReason || String(correctionReason).trim().length < 5)) {
     throw new AppError('Authorized movement correction requires a reason (min 5 chars).', 400);
@@ -281,6 +284,7 @@ async function handleGateMovement({ req, res, direction }) {
   const check = await evaluateGateVerification({
     qrToken,
     studentId,
+    hostelId: req.user.hostelId,
     intendedDirection: isCorrection ? null : direction,
   });
 
@@ -301,7 +305,7 @@ async function handleGateMovement({ req, res, direction }) {
   const expectedPrevState = direction === 'ENTRY' ? 'OUTSIDE' : 'INSIDE';
   const targetNewState = direction === 'ENTRY' ? 'INSIDE' : 'OUTSIDE';
 
-  const filter = { _id: check.student._id };
+  const filter = { _id: check.student._id, hostelId: req.user.hostelId };
   if (!isCorrection) {
     filter.currentGateState = expectedPrevState;
   }
@@ -309,7 +313,7 @@ async function handleGateMovement({ req, res, direction }) {
   const updatedStudent = await Student.findOneAndUpdate(
     filter,
     { $set: { currentGateState: targetNewState } },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!updatedStudent) {
@@ -334,6 +338,7 @@ async function handleGateMovement({ req, res, direction }) {
 
   if (isCorrection) {
     await recordAudit({
+      hostelId: req.user.hostelId,
       actor: `${req.user.name} (${req.user.role})`,
       actorUserId: req.user._id,
       action: 'GATE_MOVEMENT_CORRECTION',
@@ -497,9 +502,9 @@ gateRouter.get(
 
     if (req.query.from || req.query.to) {
       evQuery.timestamp = {};
-      if (req.query.from) evQuery.timestamp.$gte = new Date(req.query.from);
+      if (req.query.from) evQuery.timestamp.$gte = new Date(String(req.query.from));
       if (req.query.to) {
-        const end = new Date(req.query.to);
+        const end = new Date(String(req.query.to));
         end.setHours(23, 59, 59, 999);
         evQuery.timestamp.$lte = end;
       }
@@ -540,11 +545,20 @@ gateRouter.get(
   requireRoles('SECURITY', 'HOSTEL_ADMIN', 'SUPER_ADMIN', 'WARDEN'),
   async (req, res) => {
     const events = await GateEvent.find({ hostelId: req.user.hostelId })
-      .populate('studentId', 'name admissionNo')
+      .populate('studentId', 'name admissionNo buildingId')
       .populate('cardId', 'hostelUniqueId')
       .sort({ timestamp: -1 })
       .limit(500)
       .lean();
+
+    const scoped =
+      req.user.role === 'WARDEN'
+        ? events.filter(
+            (e) =>
+              !e.studentId?.buildingId ||
+              (req.user.assignedBuildings || []).map(String).includes(String(e.studentId.buildingId))
+          )
+        : events;
 
     const csv = buildCsv(
       [
@@ -559,7 +573,7 @@ gateRouter.get(
         { key: 'gateLocation', label: 'Gate' },
         { key: 'timestamp', label: 'Time (UTC)' },
       ],
-      events.map((e) => ({
+      scoped.map((e) => ({
         gateEventId: e.gateEventId,
         eventType: e.eventType,
         verificationStatus: e.verificationStatus,
@@ -574,6 +588,7 @@ gateRouter.get(
     );
 
     await recordAudit({
+      hostelId: req.user.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'GATE_REPORT_EXPORTED',

@@ -73,6 +73,14 @@ const receiptSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Prevent destructive edits/deletions on immutable receipts at query level
+receiptSchema.pre(
+  ['deleteOne', 'deleteMany', 'findOneAndDelete', 'findByIdAndDelete', 'updateOne', 'updateMany', 'findOneAndUpdate', 'findByIdAndUpdate'],
+  function () {
+    throw new Error('Receipts are immutable and cannot be edited or deleted.');
+  }
+);
+
 const refundSchema = new mongoose.Schema(
   {
     hostelId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hostel', required: true },
@@ -94,7 +102,7 @@ export async function getNextSequence(counterKey, session = null) {
   const doc = await Counter.findOneAndUpdate(
     { _id: counterKey },
     { $inc: { seq: 1 } },
-    { new: true, upsert: true, session }
+    { returnDocument: 'after', upsert: true, session }
   );
   return doc.seq;
 }

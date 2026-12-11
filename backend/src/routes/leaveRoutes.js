@@ -5,6 +5,12 @@ import { LeaveApplication } from '../models/Operations.js';
 import { Student } from '../models/Student.js';
 import { recordAudit } from '../utils/audit.js';
 import { AppError } from '../utils/errors.js';
+import {
+  assertSameHostel,
+  assertStudentOwnershipScope,
+  assertValidObjectId,
+  assertWardenBuildingScope,
+} from '../utils/scope.js';
 import { isMinorDob } from '../utils/security.js';
 import {
   leaveApplySchema,
@@ -24,7 +30,9 @@ leaveRouter.get(
     else if (req.user.role === 'GUARDIAN') query.studentId = { $in: req.user.wardStudentIds || [] };
     else if (req.user.role === 'WARDEN') query.buildingId = { $in: req.user.assignedBuildings || [] };
 
-    if (req.query.status && req.query.status !== 'ALL') query.status = req.query.status;
+    if (typeof req.query.status === 'string' && req.query.status && req.query.status !== 'ALL') {
+      query.status = req.query.status;
+    }
 
     const leaves = await LeaveApplication.find(query)
       .populate('studentId', 'name admissionNo dob guardianId')
@@ -57,8 +65,10 @@ leaveRouter.post(
     }
 
     const targetStudentId = req.user.role === 'STUDENT' ? req.user.studentId : data.studentId;
-    const student = await Student.findById(targetStudentId);
+    const validId = assertValidObjectId(targetStudentId, 'studentId');
+    const student = await Student.findById(validId);
     if (!student) throw new AppError('Student record not found.', 404);
+    assertSameHostel(student, req.user);
 
     const minor = isMinorDob(student.dob);
     const seq = await getNextSequence('leave_2026');
@@ -80,6 +90,7 @@ leaveRouter.post(
     });
 
     await recordAudit({
+      hostelId: student.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'LEAVE_APPLIED',
@@ -97,18 +108,16 @@ leaveRouter.patch(
   '/:id/guardian-decision',
   requireRoles('GUARDIAN', 'WARDEN', 'HOSTEL_ADMIN', 'SUPER_ADMIN'),
   async (req, res) => {
+    const id = assertValidObjectId(req.params.id, 'leave ID');
     const data = leaveGuardianDecisionSchema.parse(req.body);
-    const leave = await LeaveApplication.findById(req.params.id);
+    const leave = await LeaveApplication.findById(id);
     if (!leave) throw new AppError('Leave request not found.', 404);
+    assertSameHostel(leave, req.user);
+    assertStudentOwnershipScope(leave.studentId, req.user, 'You can only approve leave for your own ward.');
+    assertWardenBuildingScope(leave.buildingId, req.user, 'Access restricted to your assigned block.');
+
     if (leave.status !== 'Guardian Pending') {
       throw new AppError('Leave is not awaiting guardian decision.', 409);
-    }
-
-    if (req.user.role === 'GUARDIAN') {
-      const wards = (req.user.wardStudentIds || []).map(String);
-      if (!wards.includes(String(leave.studentId))) {
-        throw new AppError('You can only approve leave for your own ward.', 403, 'FORBIDDEN');
-      }
     }
 
     leave.guardianApproval = {
@@ -123,6 +132,7 @@ leaveRouter.patch(
     await leave.save();
 
     await recordAudit({
+      hostelId: leave.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: data.approve ? 'LEAVE_GUARDIAN_APPROVED' : 'LEAVE_GUARDIAN_REJECTED',
@@ -140,16 +150,12 @@ leaveRouter.patch(
   '/:id/warden-decision',
   requireRoles('WARDEN', 'HOSTEL_ADMIN', 'SUPER_ADMIN'),
   async (req, res) => {
+    const id = assertValidObjectId(req.params.id, 'leave ID');
     const data = leaveWardenDecisionSchema.parse(req.body);
-    const leave = await LeaveApplication.findById(req.params.id);
+    const leave = await LeaveApplication.findById(id);
     if (!leave) throw new AppError('Leave request not found.', 404);
-
-    if (req.user.role === 'WARDEN') {
-      const allowed = (req.user.assignedBuildings || []).map(String);
-      if (leave.buildingId && !allowed.includes(String(leave.buildingId))) {
-        throw new AppError('Access restricted to your assigned block.', 403, 'FORBIDDEN');
-      }
-    }
+    assertSameHostel(leave, req.user);
+    assertWardenBuildingScope(leave.buildingId, req.user, 'Access restricted to your assigned block.');
 
     const student = await Student.findById(leave.studentId);
     if (data.approve && student && isMinorDob(student.dob) && !leave.guardianApproval?.approved) {
@@ -173,6 +179,7 @@ leaveRouter.patch(
     await leave.save();
 
     await recordAudit({
+      hostelId: leave.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: data.approve ? 'LEAVE_WARDEN_APPROVED' : 'LEAVE_WARDEN_REJECTED',
@@ -190,15 +197,20 @@ leaveRouter.post(
   '/:id/exit',
   requireRoles('WARDEN', 'HOSTEL_ADMIN', 'SUPER_ADMIN'),
   async (req, res) => {
-    const leave = await LeaveApplication.findById(req.params.id);
+    const id = assertValidObjectId(req.params.id, 'leave ID');
+    const leave = await LeaveApplication.findById(id);
     if (!leave || leave.status !== 'Approved') {
       throw new AppError('Only Approved leave requests can be marked Exited.', 400);
     }
+    assertSameHostel(leave, req.user);
+    assertWardenBuildingScope(leave.buildingId, req.user, 'Access restricted to your assigned block.');
+
     leave.status = 'Exited';
     leave.exitedAt = new Date();
     await leave.save();
 
     await recordAudit({
+      hostelId: leave.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'LEAVE_EXITED',
@@ -216,15 +228,20 @@ leaveRouter.post(
   '/:id/return',
   requireRoles('WARDEN', 'HOSTEL_ADMIN', 'SUPER_ADMIN'),
   async (req, res) => {
-    const leave = await LeaveApplication.findById(req.params.id);
+    const id = assertValidObjectId(req.params.id, 'leave ID');
+    const leave = await LeaveApplication.findById(id);
     if (!leave || !['Exited', 'Overdue'].includes(leave.status)) {
       throw new AppError('Only Exited or Overdue leave requests can be marked Returned.', 400);
     }
+    assertSameHostel(leave, req.user);
+    assertWardenBuildingScope(leave.buildingId, req.user, 'Access restricted to your assigned block.');
+
     leave.status = 'Returned';
     leave.returnedAt = new Date();
     await leave.save();
 
     await recordAudit({
+      hostelId: leave.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'LEAVE_RETURNED',

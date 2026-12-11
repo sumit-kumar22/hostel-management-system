@@ -4,19 +4,21 @@ import { Allocation } from '../models/Allocation.js';
 import { Bed, Building, computeRoomStatus, Floor, Hostel, Room } from '../models/Structure.js';
 import { recordAudit } from '../utils/audit.js';
 import { AppError } from '../utils/errors.js';
+import { assertSameHostel, assertValidObjectId } from '../utils/scope.js';
 import { bedStatusSchema, buildingSchema, floorSchema, roomSchema } from '../validators/schemas.js';
 
 export const structureRouter = express.Router();
 
 structureRouter.use(authenticate);
 
-structureRouter.get('/summary', async (_req, res) => {
+structureRouter.get('/summary', async (req, res) => {
+  const hostelFilter = { hostelId: req.user.hostelId };
   const [hostels, buildings, floors, rooms, beds] = await Promise.all([
-    Hostel.find().lean(),
-    Building.find().lean(),
-    Floor.find().lean(),
-    Room.find().lean(),
-    Bed.find().lean(),
+    Hostel.find({ _id: req.user.hostelId }).lean(),
+    Building.find(hostelFilter).lean(),
+    Floor.find(hostelFilter).lean(),
+    Room.find(hostelFilter).lean(),
+    Bed.find(hostelFilter).lean(),
   ]);
 
   const enrichedRooms = rooms.map((r) => {
@@ -42,7 +44,10 @@ structureRouter.post(
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
   async (req, res) => {
     const data = buildingSchema.parse(req.body);
-    const hostel = data.hostelId ? await Hostel.findById(data.hostelId) : await Hostel.findOne();
+    if (data.hostelId && String(data.hostelId) !== String(req.user.hostelId)) {
+      throw new AppError('Cannot create buildings inside another hostel.', 403, 'FORBIDDEN');
+    }
+    const hostel = await Hostel.findById(req.user.hostelId);
     if (!hostel) throw new AppError('Hostel must exist before adding buildings.', 400);
 
     const building = await Building.create({
@@ -53,6 +58,7 @@ structureRouter.post(
     });
 
     await recordAudit({
+      hostelId: hostel._id,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'BUILDING_CREATED',
@@ -73,6 +79,7 @@ structureRouter.post(
     const data = floorSchema.parse(req.body);
     const building = await Building.findById(data.buildingId);
     if (!building) throw new AppError('Building not found.', 404);
+    assertSameHostel(building, req.user);
 
     const floor = await Floor.create({
       hostelId: building.hostelId,
@@ -82,6 +89,7 @@ structureRouter.post(
     });
 
     await recordAudit({
+      hostelId: req.user.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'FLOOR_CREATED',
@@ -102,10 +110,18 @@ structureRouter.post(
     const data = roomSchema.parse(req.body);
     const floor = await Floor.findById(data.floorId);
     if (!floor) throw new AppError('Floor not found.', 404);
+    assertSameHostel(floor, req.user);
+
+    const building = await Building.findById(data.buildingId);
+    if (!building) throw new AppError('Building not found.', 404);
+    assertSameHostel(building, req.user);
+    if (String(floor.buildingId) !== String(building._id)) {
+      throw new AppError('Floor does not belong to selected building.', 400, 'HIERARCHY_MISMATCH');
+    }
 
     const room = await Room.create({
       hostelId: floor.hostelId,
-      buildingId: data.buildingId,
+      buildingId: building._id,
       floorId: floor._id,
       code: data.code.toUpperCase(),
       type: data.type,
@@ -125,6 +141,7 @@ structureRouter.post(
     const beds = await Bed.insertMany(bedDocs);
 
     await recordAudit({
+      hostelId: req.user.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'ROOM_CREATED',
@@ -142,9 +159,11 @@ structureRouter.patch(
   '/beds/:id/status',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
   async (req, res) => {
+    const id = assertValidObjectId(req.params.id, 'bed ID');
     const { status } = bedStatusSchema.parse(req.body);
-    const bed = await Bed.findById(req.params.id);
+    const bed = await Bed.findById(id);
     if (!bed) throw new AppError('Bed not found.', 404);
+    assertSameHostel(bed, req.user);
 
     const activeAlloc = await Allocation.findOne({ bedId: bed._id, status: 'Active' });
     if (activeAlloc && status !== 'Occupied') {
@@ -160,6 +179,7 @@ structureRouter.patch(
     await bed.save();
 
     await recordAudit({
+      hostelId: req.user.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'BED_STATUS_UPDATED',

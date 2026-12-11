@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { maskNationalId } from '../utils/crypto.js';
 
 const guardianSchema = new mongoose.Schema(
   {
@@ -41,15 +42,24 @@ const studentSchema = new mongoose.Schema(
     status: { type: String, enum: STUDENT_STATUSES, default: 'Submitted' },
     buildingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Building', default: null },
     maskedIdProof: { type: String, default: 'XXXX-XXXX-0000' },
+    encryptedIdentityRef: { type: String, default: '', select: false },
     photoUrl: { type: String, default: '' },
     currentGateState: { type: String, enum: ['INSIDE', 'OUTSIDE'], default: 'INSIDE' },
     documentsVerified: { type: Boolean, default: false },
     guardianConsentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Consent', default: null },
     consentStatus: { type: String, default: 'Pending' },
     reviewNotes: { type: String, default: '' },
+    erasedAt: { type: Date, default: null },
+    retentionUntil: { type: String, default: '2030-05-31' },
   },
   { timestamps: true }
 );
+
+studentSchema.pre('save', function maskSensitiveIds() {
+  if (this.maskedIdProof) {
+    this.maskedIdProof = maskNationalId(this.maskedIdProof);
+  }
+});
 
 const consentSchema = new mongoose.Schema(
   {
@@ -61,6 +71,9 @@ const consentSchema = new mongoose.Schema(
     verificationMethod: { type: String, required: true },
     recordedAt: { type: Date, default: Date.now },
     verifiedBy: { type: String, required: true },
+    withdrawnAt: { type: Date, default: null },
+    withdrawnBy: { type: String, default: null },
+    withdrawalReason: { type: String, default: '' },
   },
   { timestamps: true }
 );
@@ -74,6 +87,7 @@ const documentSchema = new mongoose.Schema(
     storageKey: { type: String, required: true },
     mimeType: { type: String, required: true },
     sizeBytes: { type: Number, required: true },
+    sha256: { type: String, default: '' },
     uploadedBy: { type: String, required: true },
     status: { type: String, enum: ['Submitted', 'Verified', 'Rejected'], default: 'Submitted' },
     reviewer: { type: String, default: null },

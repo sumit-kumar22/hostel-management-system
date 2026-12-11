@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -5,12 +6,15 @@ import multer from 'multer';
 import { env } from '../config/env.js';
 import { authenticate, requireRoles } from '../middleware/auth.js';
 import { Allocation } from '../models/Allocation.js';
+import { HealthRecord } from '../models/Health.js';
 import { Bed, Building, Hostel, Room } from '../models/Structure.js';
 import { Consent, DocumentRecord, Guardian, Student } from '../models/Student.js';
 import { recordAudit } from '../utils/audit.js';
+import { encryptField, maskNationalId, signShortLivedToken, verifyShortLivedToken } from '../utils/crypto.js';
 import { AppError } from '../utils/errors.js';
-import { generateOpaqueToken, isMinorDob } from '../utils/security.js';
-import { admissionSchema, admissionStatusSchema, consentSchema } from '../validators/schemas.js';
+import { assertSameHostel, assertStudentOwnershipScope, assertValidObjectId } from '../utils/scope.js';
+import { isMinorDob } from '../utils/security.js';
+import { admissionSchema, admissionStatusSchema, consentSchema, consentWithdrawSchema } from '../validators/schemas.js';
 
 export const studentRouter = express.Router();
 studentRouter.use(authenticate);
@@ -18,14 +22,8 @@ studentRouter.use(authenticate);
 fs.mkdirSync(env.uploadDir, { recursive: true });
 
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, env.uploadDir),
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname).toLowerCase();
-      cb(null, `${Date.now()}-${generateOpaqueToken(8)}${ext}`);
-    },
-  }),
-  limits: { fileSize: 5 * 1024 * 1024 },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
     const allowed = ['application/pdf', 'image/jpeg', 'image/png'];
     if (!allowed.includes(file.mimetype)) {
@@ -34,6 +32,54 @@ const upload = multer({
     return cb(null, true);
   },
 });
+
+const EICAR_SIGNATURE = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+
+function detectSafeFileContent(buffer, claimedMime) {
+  if (!buffer || buffer.length < 4) {
+    throw new AppError('Uploaded file is empty or corrupted.', 400, 'INVALID_FILE_CONTENT');
+  }
+
+  // Malware / EICAR / active HTML script polyglot guard
+  const sampleText = buffer.subarray(0, Math.min(buffer.length, 65536)).toString('utf8');
+  if (sampleText.includes(EICAR_SIGNATURE)) {
+    throw new AppError('Upload blocked: malware signature detected.', 400, 'MALWARE_DETECTED');
+  }
+
+  const isPdf = buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+  const isJpg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isPng =
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a;
+
+  if (claimedMime === 'application/pdf' && isPdf) {
+    if (/\/JavaScript|\/JS\b|<script/i.test(sampleText)) {
+      throw new AppError('PDF with active script content is not allowed.', 400, 'UNSAFE_FILE_CONTENT');
+    }
+    return { ext: '.pdf', verifiedMime: 'application/pdf' };
+  }
+  if (claimedMime === 'image/jpeg' && isJpg) {
+    if (/<script|<html/i.test(sampleText)) {
+      throw new AppError('Polyglot script content detected in image.', 400, 'UNSAFE_FILE_CONTENT');
+    }
+    return { ext: '.jpg', verifiedMime: 'image/jpeg' };
+  }
+  if (claimedMime === 'image/png' && isPng) {
+    if (/<script|<html/i.test(sampleText)) {
+      throw new AppError('Polyglot script content detected in image.', 400, 'UNSAFE_FILE_CONTENT');
+    }
+    return { ext: '.png', verifiedMime: 'image/png' };
+  }
+
+  throw new AppError('File signature does not match declared MIME type.', 400, 'FILE_SIGNATURE_MISMATCH');
+}
 
 function buildStudentScopeQuery(user, { academicYear, status, buildingId, search }) {
   const query = { hostelId: user.hostelId };
@@ -46,9 +92,10 @@ function buildStudentScopeQuery(user, { academicYear, status, buildingId, search
     query.buildingId = { $in: user.assignedBuildings || [] };
   }
 
-  if (academicYear) query.academicYear = academicYear;
-  if (status && status !== 'ALL') query.status = status;
-  if (buildingId && buildingId !== 'ALL') {
+  if (typeof academicYear === 'string' && academicYear) query.academicYear = academicYear;
+  if (typeof status === 'string' && status && status !== 'ALL') query.status = status;
+  if (typeof buildingId === 'string' && buildingId && buildingId !== 'ALL') {
+    assertValidObjectId(buildingId, 'building ID');
     if (user.role === 'WARDEN') {
       const allowedIds = (user.assignedBuildings || []).map(String);
       if (!allowedIds.includes(String(buildingId))) {
@@ -57,7 +104,7 @@ function buildStudentScopeQuery(user, { academicYear, status, buildingId, search
     }
     query.buildingId = buildingId;
   }
-  if (search && search.trim()) {
+  if (typeof search === 'string' && search.trim()) {
     const regex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     query.$or = [{ name: regex }, { admissionNo: regex }, { classCourse: regex }];
   }
@@ -73,8 +120,8 @@ studentRouter.get(
     const studentIds = students.map((s) => s._id);
 
     const [guardians, allocations] = await Promise.all([
-      Guardian.find({ _id: { $in: students.map((s) => s.guardianId) } }).lean(),
-      Allocation.find({ studentId: { $in: studentIds }, status: 'Active' }).lean(),
+      Guardian.find({ _id: { $in: students.map((s) => s.guardianId) }, hostelId: req.user.hostelId }).lean(),
+      Allocation.find({ studentId: { $in: studentIds }, hostelId: req.user.hostelId, status: 'Active' }).lean(),
     ]);
 
     const roomIds = allocations.map((a) => a.roomId);
@@ -111,6 +158,15 @@ studentRouter.post(
     const hostel = await Hostel.findById(req.user.hostelId);
     if (!hostel) throw new AppError('Hostel not found.', 404);
 
+    // Explicitly reject raw unmasked 12-digit Aadhaar (PRD 13.1 & DPDP data minimization)
+    if (data.maskedIdProof && /^\d{12}$/.test(data.maskedIdProof.replace(/\s+/g, ''))) {
+      throw new AppError(
+        'Do not submit full 12-digit Aadhaar numbers. Provide only masked last-4 format (XXXX-XXXX-1234).',
+        400,
+        'UNMASKED_ID_REJECTED'
+      );
+    }
+
     const existing = await Student.findOne({ admissionNo: data.admissionNo.toUpperCase() });
     if (existing) {
       throw new AppError(`Admission number ${data.admissionNo} already exists.`, 409, 'DUPLICATE_ADMISSION');
@@ -118,6 +174,7 @@ studentRouter.post(
 
     const building = await Building.findOne({ hostelId: hostel._id, category: data.genderCategory });
     const minor = isMinorDob(data.dob);
+    const maskedId = maskNationalId(data.maskedIdProof || 'XXXX-XXXX-0000');
 
     const guardian = await Guardian.create({
       hostelId: hostel._id,
@@ -145,7 +202,8 @@ studentRouter.post(
       admissionDate: new Date().toISOString().slice(0, 10),
       status: data.submitNow === false ? 'Draft' : 'Submitted',
       buildingId: building?._id || null,
-      maskedIdProof: data.maskedIdProof || 'XXXX-XXXX-0000',
+      maskedIdProof: maskedId,
+      encryptedIdentityRef: encryptField(maskedId),
       documentsVerified: false,
       consentStatus: minor ? 'Pending' : 'Not Required (18+)',
     });
@@ -154,6 +212,7 @@ studentRouter.post(
     await guardian.save();
 
     await recordAudit({
+      hostelId: hostel._id,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'ADMISSION_CREATED',
@@ -171,9 +230,11 @@ studentRouter.patch(
   '/admissions/:id/status',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
   async (req, res) => {
+    const id = assertValidObjectId(req.params.id, 'student ID');
     const { status, notes } = admissionStatusSchema.parse(req.body);
-    const student = await Student.findById(req.params.id);
+    const student = await Student.findById(id);
     if (!student) throw new AppError('Student record not found.', 404);
+    assertSameHostel(student, req.user);
 
     if (status === 'Active') {
       if (isMinorDob(student.dob) && student.consentStatus !== 'Verified') {
@@ -194,6 +255,7 @@ studentRouter.patch(
     await student.save();
 
     await recordAudit({
+      hostelId: req.user.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'ADMISSION_STATUS_UPDATED',
@@ -213,17 +275,20 @@ studentRouter.post(
   '/admissions/:id/verify-documents',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
   async (req, res) => {
-    const student = await Student.findById(req.params.id);
+    const id = assertValidObjectId(req.params.id, 'student ID');
+    const student = await Student.findById(id);
     if (!student) throw new AppError('Student record not found.', 404);
+    assertSameHostel(student, req.user);
 
     student.documentsVerified = true;
     await student.save();
     await DocumentRecord.updateMany(
-      { studentId: student._id, status: 'Submitted' },
+      { studentId: student._id, hostelId: req.user.hostelId, status: 'Submitted' },
       { status: 'Verified', reviewer: req.user.name }
     );
 
     await recordAudit({
+      hostelId: req.user.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'DOCUMENTS_VERIFIED',
@@ -244,13 +309,8 @@ studentRouter.post(
     const { studentId, method } = consentSchema.parse(req.body);
     const student = await Student.findById(studentId);
     if (!student) throw new AppError('Student not found.', 404);
-
-    if (req.user.role === 'GUARDIAN') {
-      const wards = (req.user.wardStudentIds || []).map(String);
-      if (!wards.includes(String(student._id))) {
-        throw new AppError('You can only record consent for your own ward.', 403, 'FORBIDDEN');
-      }
-    }
+    assertSameHostel(student, req.user);
+    assertStudentOwnershipScope(student._id, req.user, 'You can only record consent for your own ward.');
 
     const consent = await Consent.create({
       hostelId: student.hostelId,
@@ -267,6 +327,7 @@ studentRouter.post(
     await student.save();
 
     await recordAudit({
+      hostelId: student.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'GUARDIAN_CONSENT_RECORDED',
@@ -280,18 +341,104 @@ studentRouter.post(
   }
 );
 
+// DPDP Act 2023: Guardian consent withdrawal
+studentRouter.post(
+  '/consents/:id/withdraw',
+  requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN', 'GUARDIAN'),
+  async (req, res) => {
+    const consentId = assertValidObjectId(req.params.id, 'consent ID');
+    const { reason } = consentWithdrawSchema.parse(req.body);
+    const consent = await Consent.findById(consentId);
+    if (!consent) throw new AppError('Consent record not found.', 404);
+    assertSameHostel(consent, req.user);
+    assertStudentOwnershipScope(consent.studentId, req.user, 'You can only withdraw consent for your own ward.');
+
+    consent.status = 'Withdrawn';
+    consent.withdrawnAt = new Date();
+    consent.withdrawnBy = req.user.name;
+    consent.withdrawalReason = reason;
+    await consent.save();
+
+    const student = await Student.findByIdAndUpdate(
+      consent.studentId,
+      { consentStatus: 'Withdrawn' },
+      { returnDocument: 'after' }
+    );
+
+    await recordAudit({
+      hostelId: consent.hostelId,
+      actor: `${req.user.name} (${req.user.role})`,
+      actorUserId: req.user._id,
+      action: 'CONSENT_WITHDRAWN',
+      module: 'Consents',
+      recordId: consent._id,
+      summary: `Guardian consent withdrawn for student ${student?.admissionNo || consent.studentId}: ${reason}`,
+      ip: req.ip,
+    });
+
+    res.json({ consent, student });
+  }
+);
+
+// DPDP data erasure / anonymization while retaining financial audit references
+studentRouter.post(
+  '/students/:id/erasure',
+  requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN'),
+  async (req, res) => {
+    const id = assertValidObjectId(req.params.id, 'student ID');
+    const student = await Student.findById(id);
+    if (!student) throw new AppError('Student not found.', 404);
+    assertSameHostel(student, req.user);
+
+    const activeAlloc = await Allocation.findOne({ studentId: student._id, status: 'Active' });
+    if (activeAlloc) {
+      throw new AppError('Complete student check-out before executing data erasure.', 409, 'ACTIVE_ALLOCATION_EXISTS');
+    }
+
+    student.name = `Erased Resident (${student.admissionNo})`;
+    student.phone = '0000000000';
+    student.email = '';
+    student.address = '[ERASED PER DPDP REQUEST]';
+    student.emergencyContact = '[ERASED]';
+    student.maskedIdProof = 'XXXX-XXXX-0000';
+    student.encryptedIdentityRef = '';
+    student.photoUrl = '';
+    student.erasedAt = new Date();
+    await student.save();
+
+    await HealthRecord.deleteMany({ studentId: student._id, hostelId: student.hostelId });
+
+    await recordAudit({
+      hostelId: req.user.hostelId,
+      actor: `${req.user.name} (${req.user.role})`,
+      actorUserId: req.user._id,
+      action: 'DATA_ERASURE_COMPLETED',
+      module: 'Privacy',
+      recordId: student.admissionNo,
+      summary: `Executed DPDP erasure/anonymization for ${student.admissionNo}`,
+      ip: req.ip,
+    });
+
+    res.json({ ok: true, student });
+  }
+);
+
 studentRouter.get(
   '/documents',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN', 'STUDENT', 'GUARDIAN'),
   async (req, res) => {
     const query = { hostelId: req.user.hostelId };
     if (req.user.role === 'STUDENT') query.studentId = req.user.studentId;
-    if (req.user.role === 'GUARDIAN') query.studentId = { $in: req.user.wardStudentIds || [] };
+    if (req.user.role === 'GUARDIAN') query.studentId = { $in: userWardIds(req.user) };
 
     const docs = await DocumentRecord.find(query).sort({ createdAt: -1 }).lean();
     res.json({ documents: docs });
   }
 );
+
+function userWardIds(user) {
+  return user.wardStudentIds || [];
+}
 
 studentRouter.post(
   '/documents',
@@ -300,36 +447,54 @@ studentRouter.post(
   async (req, res) => {
     if (!req.file) throw new AppError('File is required.', 400, 'FILE_REQUIRED');
 
+    const { ext, verifiedMime } = detectSafeFileContent(req.file.buffer, req.file.mimetype);
+
     const targetStudentId =
       req.user.role === 'STUDENT' ? String(req.user.studentId) : req.body.studentId;
-    if (!targetStudentId) throw new AppError('studentId is required.', 400);
+    const validStudentId = assertValidObjectId(targetStudentId, 'studentId');
+    assertStudentOwnershipScope(validStudentId, req.user, 'Cannot upload document for another student.');
 
-    if (
-      req.user.role === 'GUARDIAN' &&
-      !(req.user.wardStudentIds || []).map(String).includes(String(targetStudentId))
-    ) {
-      fs.unlinkSync(req.file.path);
-      throw new AppError('Cannot upload document for another student.', 403, 'FORBIDDEN');
-    }
+    const student = await Student.findById(validStudentId).lean();
+    if (!student) throw new AppError('Student not found.', 404);
+    assertSameHostel(student, req.user);
+
+    const allowedDocTypes = [
+      'Identity Proof (Masked)',
+      'Admission Form',
+      'Guardian Consent Form',
+      'Medical Certificate',
+      'Student Photo',
+      'Other',
+    ];
+    const requestedType = String(req.body.type || 'Identity Proof (Masked)').trim();
+    const docType = allowedDocTypes.includes(requestedType) ? requestedType : 'Other';
+
+    const randomKey = `${crypto.randomUUID()}${ext}`;
+    const destPath = path.resolve(env.uploadDir, randomKey);
+    fs.writeFileSync(destPath, req.file.buffer);
+    const fileSha = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
+    const cleanFileName = path.basename(req.file.originalname).replace(/[^\w.\-() ]+/g, '_').slice(0, 120);
 
     const doc = await DocumentRecord.create({
       hostelId: req.user.hostelId,
-      studentId: targetStudentId,
-      type: req.body.type || 'Identity Proof (Masked)',
-      fileName: req.file.originalname,
-      storageKey: req.file.filename,
-      mimeType: req.file.mimetype,
+      studentId: student._id,
+      type: docType,
+      fileName: cleanFileName || `document${ext}`,
+      storageKey: randomKey,
+      mimeType: verifiedMime,
       sizeBytes: req.file.size,
+      sha256: fileSha,
       uploadedBy: req.user.name,
     });
 
     await recordAudit({
+      hostelId: req.user.hostelId,
       actor: req.user.name,
       actorUserId: req.user._id,
       action: 'DOCUMENT_UPLOADED',
       module: 'Documents',
       recordId: doc._id,
-      summary: `Uploaded ${doc.type}: ${doc.fileName}`,
+      summary: `Uploaded ${doc.type}: ${doc.fileName} (sha256:${fileSha.slice(0, 12)})`,
       ip: req.ip,
     });
 
@@ -338,26 +503,84 @@ studentRouter.post(
 );
 
 studentRouter.get(
+  '/documents/:id/download-link',
+  requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN', 'STUDENT', 'GUARDIAN'),
+  async (req, res) => {
+    const id = assertValidObjectId(req.params.id, 'document ID');
+    const doc = await DocumentRecord.findById(id).lean();
+    if (!doc) throw new AppError('Document not found.', 404);
+    assertSameHostel(doc, req.user);
+    assertStudentOwnershipScope(doc.studentId, req.user, 'Access denied.');
+
+    const token = signShortLivedToken(
+      {
+        docId: String(doc._id),
+        userId: String(req.user._id),
+        hostelId: String(req.user.hostelId),
+      },
+      env.fileTokenSecret,
+      120
+    );
+
+    await recordAudit({
+      hostelId: req.user.hostelId,
+      actor: `${req.user.name} (${req.user.role})`,
+      actorUserId: req.user._id,
+      action: 'DOCUMENT_LINK_ISSUED',
+      module: 'Documents',
+      recordId: doc._id,
+      summary: `Issued 120s signed download token for ${doc.fileName}`,
+      ip: req.ip,
+    });
+
+    res.json({
+      downloadUrl: `/api/v1/documents/${doc._id}/download?token=${encodeURIComponent(token)}`,
+      expiresInSeconds: 120,
+    });
+  }
+);
+
+studentRouter.get(
   '/documents/:id/download',
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN', 'STUDENT', 'GUARDIAN'),
   async (req, res) => {
-    const doc = await DocumentRecord.findById(req.params.id);
+    const id = assertValidObjectId(req.params.id, 'document ID');
+    const doc = await DocumentRecord.findById(id);
     if (!doc) throw new AppError('Document not found.', 404);
+    assertSameHostel(doc, req.user);
+    assertStudentOwnershipScope(doc.studentId, req.user, 'Access denied.');
 
-    if (req.user.role === 'STUDENT' && String(doc.studentId) !== String(req.user.studentId)) {
-      throw new AppError('Access denied.', 403, 'FORBIDDEN');
-    }
-    if (
-      req.user.role === 'GUARDIAN' &&
-      !(req.user.wardStudentIds || []).map(String).includes(String(doc.studentId))
-    ) {
-      throw new AppError('Access denied.', 403, 'FORBIDDEN');
+    if (req.query.token) {
+      const verified = verifyShortLivedToken(String(req.query.token), env.fileTokenSecret);
+      if (
+        !verified ||
+        verified.docId !== String(doc._id) ||
+        verified.userId !== String(req.user._id) ||
+        verified.hostelId !== String(req.user.hostelId)
+      ) {
+        throw new AppError('Signed download link is invalid or expired.', 403, 'INVALID_DOWNLOAD_TOKEN');
+      }
     }
 
-    const filePath = path.resolve(env.uploadDir, path.basename(doc.storageKey));
-    if (!fs.existsSync(filePath)) {
+    const baseDir = path.resolve(env.uploadDir);
+    const filePath = path.resolve(baseDir, path.basename(doc.storageKey));
+    if (!filePath.startsWith(baseDir + path.sep) || !fs.existsSync(filePath)) {
       throw new AppError('Stored file unavailable.', 404, 'FILE_MISSING');
     }
+
+    await recordAudit({
+      hostelId: req.user.hostelId,
+      actor: `${req.user.name} (${req.user.role})`,
+      actorUserId: req.user._id,
+      action: 'DOCUMENT_DOWNLOADED',
+      module: 'Documents',
+      recordId: doc._id,
+      summary: `Downloaded private document ${doc.fileName}`,
+      ip: req.ip,
+    });
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
     res.download(filePath, doc.fileName);
   }
 );

@@ -41,6 +41,31 @@ export function decryptField(value) {
   return decrypted.toString('utf8');
 }
 
+export function encryptBuffer(plainBuffer) {
+  if (!Buffer.isBuffer(plainBuffer)) {
+    throw new Error('encryptBuffer requires a Buffer.');
+  }
+  const key = deriveAesKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainBuffer), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, encrypted]);
+}
+
+export function decryptBuffer(envelope) {
+  if (!Buffer.isBuffer(envelope) || envelope.length < 28) {
+    throw new Error('Invalid encrypted binary payload.');
+  }
+  const key = deriveAesKey();
+  const iv = envelope.subarray(0, 12);
+  const tag = envelope.subarray(12, 28);
+  const ciphertext = envelope.subarray(28);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
 export function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   const bufA = Buffer.from(a, 'utf8');

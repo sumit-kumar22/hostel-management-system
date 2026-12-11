@@ -88,6 +88,7 @@ const documentSchema = new mongoose.Schema(
     mimeType: { type: String, required: true },
     sizeBytes: { type: Number, required: true },
     sha256: { type: String, default: '' },
+    fileData: { type: Buffer, select: false },
     uploadedBy: { type: String, required: true },
     status: { type: String, enum: ['Submitted', 'Verified', 'Rejected'], default: 'Submitted' },
     reviewer: { type: String, default: null },

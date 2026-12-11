@@ -3,6 +3,7 @@ import cors from 'cors';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
+import mongoose from 'mongoose';
 import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { allocationRouter } from './routes/allocationRoutes.js';
@@ -80,13 +81,14 @@ export function createApp() {
 
   const allowedOrigins = String(env.corsOrigin)
     .split(',')
-    .map((s) => s.trim())
+    .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
   app.use(
     cors({
       origin(origin, cb) {
-        if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
+        const cleanOrigin = origin ? String(origin).replace(/\/+$/, '') : '';
+        if (!cleanOrigin || allowedOrigins.includes(cleanOrigin)) return cb(null, true);
         return cb(new AppError('CORS origin not allowed.', 403, 'CORS_FORBIDDEN'));
       },
       credentials: true,
@@ -133,13 +135,19 @@ export function createApp() {
     return next();
   });
 
-  app.get('/api/v1/health', (_req, res) => {
-    res.json({
-      status: 'ok',
+  const healthHandler = (_req, res) => {
+    const dbReady = mongoose.connection.readyState === 1;
+    res.status(dbReady ? 200 : 503).json({
+      status: dbReady ? 'ok' : 'degraded',
       service: 'hms-backend',
+      database: dbReady ? 'connected' : 'disconnected',
+      uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
     });
-  });
+  };
+
+  app.get('/health', healthHandler);
+  app.get('/api/v1/health', healthHandler);
 
   app.use('/api/v1', globalApiLimiter);
   app.use('/api/v1/fees/webhook', feeWebhookRouter);

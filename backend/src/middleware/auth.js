@@ -8,6 +8,24 @@ import { sha256 } from '../utils/security.js';
 export const SESSION_COOKIE_NAME = 'hms_sid';
 export const CSRF_COOKIE_NAME = 'hms_csrf';
 
+export function getCookieOptions({ httpOnly = true, maxAgeMs } = {}) {
+  const opts = {
+    httpOnly,
+    secure: env.cookieSecure,
+    sameSite: env.cookieSameSite,
+    path: '/',
+  };
+  if (typeof maxAgeMs === 'number') {
+    opts.maxAge = maxAgeMs;
+  }
+  return opts;
+}
+
+export function clearAuthCookies(res) {
+  res.clearCookie(SESSION_COOKIE_NAME, getCookieOptions({ httpOnly: true }));
+  res.clearCookie(CSRF_COOKIE_NAME, getCookieOptions({ httpOnly: false }));
+}
+
 export async function authenticate(req, res, next) {
   const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
   if (!rawToken) {
@@ -31,8 +49,7 @@ export async function authenticate(req, res, next) {
   if (now - lastActivity > idleLimitMs) {
     session.revokedAt = new Date();
     await session.save();
-    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
-    res.clearCookie(CSRF_COOKIE_NAME, { path: '/' });
+    clearAuthCookies(res);
     return next(new AppError('Session expired due to inactivity. Please sign in again.', 401, 'SESSION_IDLE_EXPIRED'));
   }
 

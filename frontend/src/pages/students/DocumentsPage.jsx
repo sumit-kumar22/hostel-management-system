@@ -9,7 +9,7 @@ import { StatusBadge } from '../../components/StatusBadge';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { useHmsVersion } from '../../hooks/useHmsSubscription';
-import { apiRequest, USE_MOCKS } from '../../services/apiClient';
+import { API_BASE, apiRequest, USE_MOCKS } from '../../services/apiClient';
 import { hmsStore } from '../../services/hmsStore';
 import { formatDateIST } from '../../utils/formatters';
 import { ROLES } from '../../utils/permissions';
@@ -121,7 +121,7 @@ export function DocumentsPage() {
     if (!USE_MOCKS) {
       try {
         const linkData = await apiRequest(`/documents/${doc.id}/download-link`);
-        const baseOrigin = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1').replace(/\/api\/v1\/?$/, '');
+        const baseOrigin = API_BASE.replace(/\/api\/v1\/?$/, '');
         const fullUrl = `${baseOrigin}${linkData.downloadUrl}`;
         const a = document.createElement('a');
         a.href = fullUrl;

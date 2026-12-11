@@ -2,7 +2,13 @@ import crypto from 'node:crypto';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { env } from '../config/env.js';
-import { authenticate, CSRF_COOKIE_NAME, SESSION_COOKIE_NAME } from '../middleware/auth.js';
+import {
+  authenticate,
+  clearAuthCookies,
+  CSRF_COOKIE_NAME,
+  getCookieOptions,
+  SESSION_COOKIE_NAME,
+} from '../middleware/auth.js';
 import { Session } from '../models/Session.js';
 import { MFA_MANDATORY_ROLES, User } from '../models/User.js';
 import { recordAudit } from '../utils/audit.js';
@@ -39,20 +45,8 @@ const authLimiter = rateLimit({
 
 function setAuthCookies(res, rawSessionToken, csrfToken) {
   const maxAgeMs = env.sessionTtlHours * 3600 * 1000;
-  res.cookie(SESSION_COOKIE_NAME, rawSessionToken, {
-    httpOnly: true,
-    secure: env.cookieSecure,
-    sameSite: env.isProd ? 'strict' : 'lax',
-    maxAge: maxAgeMs,
-    path: '/',
-  });
-  res.cookie(CSRF_COOKIE_NAME, csrfToken, {
-    httpOnly: false,
-    secure: env.cookieSecure,
-    sameSite: env.isProd ? 'strict' : 'lax',
-    maxAge: maxAgeMs,
-    path: '/',
-  });
+  res.cookie(SESSION_COOKIE_NAME, rawSessionToken, getCookieOptions({ httpOnly: true, maxAgeMs }));
+  res.cookie(CSRF_COOKIE_NAME, csrfToken, getCookieOptions({ httpOnly: false, maxAgeMs }));
 }
 
 function hashUserAgent(req) {
@@ -347,8 +341,7 @@ authRouter.post('/rotate-session', authenticate, async (req, res) => {
 authRouter.post('/logout', authenticate, async (req, res) => {
   req.session.revokedAt = new Date();
   await req.session.save();
-  res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
-  res.clearCookie(CSRF_COOKIE_NAME, { path: '/' });
+  clearAuthCookies(res);
 
   await recordAudit({
     hostelId: req.user.hostelId,
@@ -366,8 +359,7 @@ authRouter.post('/logout', authenticate, async (req, res) => {
 
 authRouter.post('/logout-all', authenticate, async (req, res) => {
   await Session.updateMany({ userId: req.user._id, revokedAt: null }, { revokedAt: new Date() });
-  res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
-  res.clearCookie(CSRF_COOKIE_NAME, { path: '/' });
+  clearAuthCookies(res);
 
   await recordAudit({
     hostelId: req.user.hostelId,

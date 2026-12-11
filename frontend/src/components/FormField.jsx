@@ -1,4 +1,5 @@
 import React from 'react';
+import { USE_MOCKS } from '../services/apiClient';
 
 export function FormField({ label, htmlFor, required, error, hint, fullWidth, children }) {
   return (
@@ -21,6 +22,7 @@ export function FormField({ label, htmlFor, required, error, hint, fullWidth, ch
 }
 
 export function DemoBadge({ text = 'Demo Mode' }) {
+  if (!USE_MOCKS) return null;
   return (
     <span className="badge badge-warning" title="Phase 1 mock data — no live backend">
       {text}

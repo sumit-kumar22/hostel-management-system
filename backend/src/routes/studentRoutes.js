@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import { env } from '../config/env.js';
@@ -10,7 +9,7 @@ import { HealthRecord } from '../models/Health.js';
 import { Bed, Building, Hostel, Room } from '../models/Structure.js';
 import { Consent, DocumentRecord, Guardian, Student } from '../models/Student.js';
 import { recordAudit } from '../utils/audit.js';
-import { encryptField, maskNationalId, signShortLivedToken, verifyShortLivedToken } from '../utils/crypto.js';
+import { decryptBuffer, encryptBuffer, encryptField, maskNationalId, signShortLivedToken, verifyShortLivedToken } from '../utils/crypto.js';
 import { AppError } from '../utils/errors.js';
 import { assertSameHostel, assertStudentOwnershipScope, assertValidObjectId } from '../utils/scope.js';
 import { isMinorDob } from '../utils/security.js';
@@ -18,8 +17,6 @@ import { admissionSchema, admissionStatusSchema, consentSchema, consentWithdrawS
 
 export const studentRouter = express.Router();
 studentRouter.use(authenticate);
-
-fs.mkdirSync(env.uploadDir, { recursive: true });
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -470,8 +467,7 @@ studentRouter.post(
     const docType = allowedDocTypes.includes(requestedType) ? requestedType : 'Other';
 
     const randomKey = `${crypto.randomUUID()}${ext}`;
-    const destPath = path.resolve(env.uploadDir, randomKey);
-    fs.writeFileSync(destPath, req.file.buffer);
+    const encryptedFileBuffer = encryptBuffer(req.file.buffer);
     const fileSha = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
     const cleanFileName = path.basename(req.file.originalname).replace(/[^\w.\-() ]+/g, '_').slice(0, 120);
 
@@ -484,8 +480,12 @@ studentRouter.post(
       mimeType: verifiedMime,
       sizeBytes: req.file.size,
       sha256: fileSha,
+      fileData: encryptedFileBuffer,
       uploadedBy: req.user.name,
     });
+
+    const safeDoc = doc.toObject();
+    delete safeDoc.fileData;
 
     await recordAudit({
       hostelId: req.user.hostelId,
@@ -498,7 +498,7 @@ studentRouter.post(
       ip: req.ip,
     });
 
-    res.status(201).json({ document: doc });
+    res.status(201).json({ document: safeDoc });
   }
 );
 
@@ -545,7 +545,7 @@ studentRouter.get(
   requireRoles('SUPER_ADMIN', 'HOSTEL_ADMIN', 'STUDENT', 'GUARDIAN'),
   async (req, res) => {
     const id = assertValidObjectId(req.params.id, 'document ID');
-    const doc = await DocumentRecord.findById(id);
+    const doc = await DocumentRecord.findById(id).select('+fileData');
     if (!doc) throw new AppError('Document not found.', 404);
     assertSameHostel(doc, req.user);
     assertStudentOwnershipScope(doc.studentId, req.user, 'Access denied.');
@@ -562,11 +562,11 @@ studentRouter.get(
       }
     }
 
-    const baseDir = path.resolve(env.uploadDir);
-    const filePath = path.resolve(baseDir, path.basename(doc.storageKey));
-    if (!filePath.startsWith(baseDir + path.sep) || !fs.existsSync(filePath)) {
+    if (!doc.fileData || !Buffer.isBuffer(doc.fileData)) {
       throw new AppError('Stored file unavailable.', 404, 'FILE_MISSING');
     }
+
+    const fileBuffer = decryptBuffer(doc.fileData);
 
     await recordAudit({
       hostelId: req.user.hostelId,
@@ -579,8 +579,11 @@ studentRouter.get(
       ip: req.ip,
     });
 
+    const downloadName = String(doc.fileName || 'document').replace(/[\r\n"]/g, '_');
+    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
-    res.download(filePath, doc.fileName);
+    res.send(fileBuffer);
   }
 );

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState } from 'react';
-import { ACADEMIC_YEARS, DEFAULT_ACADEMIC_YEAR } from '../mocks/seedData';
+import { ACADEMIC_YEARS, DEFAULT_ACADEMIC_YEAR } from '../utils/constants';
 
 const AcademicYearContext = createContext(null);
 

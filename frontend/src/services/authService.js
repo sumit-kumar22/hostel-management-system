@@ -3,12 +3,15 @@ import { apiRequest, USE_MOCKS } from './apiClient';
 import { hmsStore, withDelay } from './hmsStore';
 
 export const authService = {
-  async login({ identifier, password }) {
+  async login({ identifier, password, otp }) {
     if (!USE_MOCKS) {
       const data = await apiRequest('/auth/login', {
         method: 'POST',
-        body: { identifier, password },
+        body: { identifier, password, ...(otp ? { otp } : {}) },
       });
+      if (data.mfaRequired) {
+        return { mfaRequired: true, challengeToken: data.challengeToken, message: data.message };
+      }
       return data.user;
     }
 
@@ -39,6 +42,17 @@ export const authService = {
     return withDelay(found);
   },
 
+  async verifyMfaLogin({ challengeToken, otp }) {
+    if (USE_MOCKS) {
+      throw new Error('MFA verification is not used in mock mode.');
+    }
+    const data = await apiRequest('/auth/mfa/verify', {
+      method: 'POST',
+      body: { challengeToken, otp },
+    });
+    return data.user;
+  },
+
   async logout() {
     if (!USE_MOCKS) {
       await apiRequest('/auth/logout', { method: 'POST' });
@@ -52,6 +66,9 @@ export const authService = {
   },
 
   async switchDemoRole(role) {
+    if (!USE_MOCKS) {
+      throw new Error('Demo login is disabled in production.');
+    }
     const user = DEMO_USERS.find((u) => u.role === role);
     if (!user) throw new Error('Demo user not found for selected role.');
     return withDelay(user, 60);

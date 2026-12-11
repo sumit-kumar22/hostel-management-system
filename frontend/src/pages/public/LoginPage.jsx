@@ -33,7 +33,7 @@ const DEMO_DISPLAY_ORDER = [
 ];
 
 export function LoginPage() {
-  const { login, switchRole, demoUsers, loading } = useAuth();
+  const { login, verifyMfa, switchRole, demoUsers, loading } = useAuth();
   const navigate = useNavigate();
 
   // Demo UI & Demo badge appear strictly in mock dev preview; never in production builds
@@ -41,20 +41,30 @@ export function LoginPage() {
 
   const [identifier, setIdentifier] = useState(showDemoMode ? 'admin@hms.demo' : '');
   const [password, setPassword] = useState(showDemoMode ? 'demo1234' : '');
+  const [mfaChallengeToken, setMfaChallengeToken] = useState('');
+  const [mfaOtp, setMfaOtp] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [error, setError] = useState('');
   const [activeDemoRole, setActiveDemoRole] = useState(ROLES.HOSTEL_ADMIN);
 
   const orderedDemoUsers = useMemo(() => {
+    if (!showDemoMode) return [];
     const orderMap = new Map(DEMO_DISPLAY_ORDER.map((r, i) => [r, i]));
     return [...demoUsers].sort(
       (a, b) => (orderMap.get(a.role) ?? 99) - (orderMap.get(b.role) ?? 99)
     );
-  }, [demoUsers]);
+  }, [demoUsers, showDemoMode]);
 
   const validate = () => {
     const errs = {};
+    if (mfaChallengeToken) {
+      if (!/^\d{6}$/.test(mfaOtp.trim())) {
+        errs.otp = 'Enter the 6-digit authenticator code.';
+      }
+      setFieldErrors(errs);
+      return Object.keys(errs).length === 0;
+    }
     if (!identifier.trim()) {
       errs.identifier = 'Enter your email, phone number, or admission ID.';
     }
@@ -70,8 +80,17 @@ export function LoginPage() {
     setError('');
     if (!validate()) return;
     try {
-      const user = await login({ identifier, password });
-      navigate(getDefaultRouteForRole(user.role));
+      if (mfaChallengeToken) {
+        const user = await verifyMfa({ challengeToken: mfaChallengeToken, otp: mfaOtp.trim() });
+        navigate(getDefaultRouteForRole(user.role));
+        return;
+      }
+      const result = await login({ identifier, password });
+      if (result?.mfaRequired) {
+        setMfaChallengeToken(result.challengeToken);
+        return;
+      }
+      navigate(getDefaultRouteForRole(result.role));
     } catch (err) {
       setError(err.message);
     }
@@ -178,7 +197,7 @@ export function LoginPage() {
                     setIdentifier(e.target.value);
                     if (fieldErrors.identifier) setFieldErrors((p) => ({ ...p, identifier: '' }));
                   }}
-                  placeholder="e.g. admin@hms.demo or ADM-2026-001"
+                  placeholder={showDemoMode ? 'e.g. admin@hms.demo or ADM-2026-001' : 'Email, phone or admission ID'}
                 />
                 {fieldErrors.identifier && (
                   <span className="form-error">{fieldErrors.identifier}</span>
@@ -223,8 +242,31 @@ export function LoginPage() {
                 )}
               </div>
 
+              {mfaChallengeToken && (
+                <div className="form-field">
+                  <label className="form-label" htmlFor="login-mfa-otp">
+                    Authenticator Code (6-digit TOTP)
+                  </label>
+                  <input
+                    id="login-mfa-otp"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    autoComplete="one-time-code"
+                    className={`form-control login-input ${fieldErrors.otp ? 'input-invalid' : ''}`}
+                    value={mfaOtp}
+                    onChange={(e) => {
+                      setMfaOtp(e.target.value);
+                      if (fieldErrors.otp) setFieldErrors((p) => ({ ...p, otp: '' }));
+                    }}
+                    placeholder="Enter 6-digit code"
+                  />
+                  {fieldErrors.otp && <span className="form-error">{fieldErrors.otp}</span>}
+                </div>
+              )}
+
               <button type="submit" className="btn btn-primary login-submit-btn" disabled={loading}>
-                <span>{loading ? 'Signing in...' : 'Sign In'}</span>
+                <span>{loading ? 'Signing in...' : mfaChallengeToken ? 'Verify & Sign In' : 'Sign In'}</span>
                 {!loading && <ArrowRight size={16} aria-hidden="true" />}
               </button>
             </form>

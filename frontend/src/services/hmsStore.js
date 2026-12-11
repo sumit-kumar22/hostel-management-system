@@ -28,6 +28,37 @@ const clone = (obj) => JSON.parse(JSON.stringify(obj));
 const DEMO_STORE_KEY = 'hms_demo_store_v1';
 
 function createInitialState() {
+  if (!USE_MOCKS) {
+    return {
+      hostels: [],
+      buildings: [],
+      floors: [],
+      rooms: [],
+      beds: [],
+      guardians: [],
+      students: [],
+      consents: [],
+      allocations: [],
+      transferRequests: [],
+      feeStructures: [],
+      invoices: [],
+      payments: [],
+      receipts: [],
+      discrepancies: [],
+      refunds: [],
+      complaints: [],
+      maintenanceTasks: [],
+      leaves: [],
+      notices: [],
+      staff: [],
+      notifications: [],
+      auditLogs: [],
+      documents: [],
+      supportRequests: [],
+      receiptCounter: 0,
+      idCounter: 0,
+    };
+  }
   return {
     hostels: clone(INITIAL_HOSTELS),
     buildings: clone(INITIAL_BUILDINGS),

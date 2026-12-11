@@ -47,9 +47,23 @@ export function AuthProvider({ children }) {
   const login = async (credentials) => {
     setLoading(true);
     try {
-      const u = await authService.login(credentials);
+      const res = await authService.login(credentials);
+      if (res?.mfaRequired) {
+        return res;
+      }
+      setUser(res);
+      persistMockUserId(res?.id || null);
+      return res;
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyMfa = async ({ challengeToken, otp }) => {
+    setLoading(true);
+    try {
+      const u = await authService.verifyMfaLogin({ challengeToken, otp });
       setUser(u);
-      persistMockUserId(u?.id || null);
       return u;
     } finally {
       setLoading(false);
@@ -66,6 +80,9 @@ export function AuthProvider({ children }) {
   };
 
   const switchRole = async (role) => {
+    if (!USE_MOCKS) {
+      throw new Error('Demo login is disabled in production.');
+    }
     const u = await authService.switchDemoRole(role);
     setUser(u);
     persistMockUserId(u?.id || null);
@@ -78,8 +95,9 @@ export function AuthProvider({ children }) {
         user,
         loading,
         isAuthenticated: Boolean(user),
-        demoUsers: DEMO_USERS,
+        demoUsers: USE_MOCKS ? DEMO_USERS : [],
         login,
+        verifyMfa,
         logout,
         switchRole,
       }}

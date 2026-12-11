@@ -4,14 +4,14 @@
  * (`X-CSRF-Token` read from `hms_csrf` cookie). Never stores auth tokens in localStorage.
  */
 
-export const USE_MOCKS = import.meta.env.PROD
-  ? import.meta.env.VITE_USE_MOCKS === 'true'
-  : import.meta.env.VITE_USE_MOCKS !== 'false';
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
+// Demo mock mode is strictly restricted to non-production builds
+export const USE_MOCKS = !import.meta.env.PROD && import.meta.env.VITE_USE_MOCKS !== 'false';
 
-if (import.meta.env.PROD && USE_MOCKS) {
-  console.warn('[SECURITY] Mock demo mode is enabled in a production build; no server authentication is active.');
-}
+// In production (Vercel), default to same-origin '/api/v1' rewritten to Render via vercel.json
+export const API_BASE = (
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.PROD ? '/api/v1' : 'http://localhost:5000/api/v1')
+).replace(/\/+$/, '');
 
 function readCookie(name) {
   const match = document.cookie.match(new RegExp(`(^| )${name}=([^;]+)`));

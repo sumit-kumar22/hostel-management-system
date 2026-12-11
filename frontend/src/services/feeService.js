@@ -52,17 +52,28 @@ export const feeService = {
       return { ...rf, studentName: student?.name || '—' };
     });
 
+    let discrepancies = (hmsStore.state.discrepancies || []).map((d) => {
+      const student = hmsStore.state.students.find((s) => s.id === d.studentId);
+      return {
+        ...d,
+        studentName: student?.name || d.studentName || '—',
+        admissionNo: student?.admissionNo || d.admissionNo || '—',
+      };
+    });
+
     if (currentUser?.role === 'STUDENT') {
       invoices = invoices.filter((i) => i.studentId === currentUser.studentId);
       payments = payments.filter((p) => p.studentId === currentUser.studentId);
       receipts = receipts.filter((r) => r.studentId === currentUser.studentId);
       refunds = refunds.filter((rf) => rf.studentId === currentUser.studentId);
+      discrepancies = discrepancies.filter((d) => d.studentId === currentUser.studentId);
     } else if (currentUser?.role === 'GUARDIAN') {
       const wards = currentUser.wardStudentIds || [];
       invoices = invoices.filter((i) => wards.includes(i.studentId));
       payments = payments.filter((p) => wards.includes(p.studentId));
       receipts = receipts.filter((r) => wards.includes(r.studentId));
       refunds = refunds.filter((rf) => wards.includes(rf.studentId));
+      discrepancies = discrepancies.filter((d) => wards.includes(d.studentId));
     }
 
     if (status && status !== 'ALL') invoices = invoices.filter((i) => i.status === status);
@@ -82,6 +93,7 @@ export const feeService = {
       payments,
       receipts,
       refunds,
+      discrepancies,
     });
   },
 
@@ -278,5 +290,84 @@ export const feeService = {
     });
     hmsStore.emit();
     return withDelay(rf);
+  },
+
+  async raiseDiscrepancy({ invoiceId, category, expectedRupees, reason }, currentUser) {
+    if (!invoiceId) throw new Error('Invoice reference is required.');
+    if (!category || !category.trim()) throw new Error('Please choose a discrepancy category.');
+    if (!reason || reason.trim().length < 10) {
+      throw new Error('Please provide a detailed explanation (at least 10 characters).');
+    }
+    const disputedPaise = expectedRupees !== '' && expectedRupees !== undefined
+      ? Math.round(Number(expectedRupees) * 100)
+      : null;
+    if (disputedPaise !== null && (Number.isNaN(disputedPaise) || disputedPaise < 0)) {
+      throw new Error('Expected amount must be a valid non-negative number.');
+    }
+
+    if (!USE_MOCKS) {
+      return apiRequest('/support', {
+        method: 'POST',
+        body: {
+          subject: `Fee Discrepancy: ${invoiceId} (${category.trim()})`,
+          message: `${reason.trim()}${disputedPaise !== null ? ` | Expected amount: ₹${(disputedPaise / 100).toFixed(2)}` : ''}`,
+        },
+      });
+    }
+
+    const invoice = hmsStore.state.invoices.find((i) => i.id === invoiceId);
+    if (!invoice) throw new Error('Invoice not found.');
+
+    const record = {
+      id: hmsStore.nextId('DSC'),
+      invoiceId,
+      studentId: invoice.studentId,
+      category: category.trim(),
+      expectedPaise: disputedPaise,
+      reason: reason.trim(),
+      status: 'Under Review',
+      raisedBy: currentUser?.name || 'Student',
+      resolutionNote: '',
+      createdAt: new Date().toISOString(),
+    };
+    if (!Array.isArray(hmsStore.state.discrepancies)) hmsStore.state.discrepancies = [];
+    hmsStore.state.discrepancies.unshift(record);
+    hmsStore.appendAudit({
+      actor: currentUser?.name || 'Student',
+      action: 'FEE_DISCREPANCY_RAISED',
+      module: 'Fees',
+      recordId: record.id,
+      summary: `Raised fee discrepancy (${record.category}) on ${invoiceId}`,
+    });
+    hmsStore.pushNotification({
+      userId: 'USR-4',
+      title: `Fee Discrepancy ${record.id}`,
+      message: `${record.raisedBy} flagged ${invoiceId}: ${record.category}`,
+      link: '/app/fees',
+    });
+    hmsStore.emit();
+    return withDelay(record);
+  },
+
+  async decideDiscrepancy(discrepancyId, { status, resolutionNote }, actorName) {
+    if (!['Resolved', 'Rejected'].includes(status)) {
+      throw new Error('Invalid discrepancy status.');
+    }
+    if (!resolutionNote || resolutionNote.trim().length < 5) {
+      throw new Error('Resolution note must be at least 5 characters.');
+    }
+    const item = (hmsStore.state.discrepancies || []).find((d) => d.id === discrepancyId);
+    if (!item) throw new Error('Discrepancy record not found.');
+    item.status = status;
+    item.resolutionNote = `${resolutionNote.trim()} (${actorName})`;
+    hmsStore.appendAudit({
+      actor: actorName,
+      action: 'FEE_DISCREPANCY_UPDATED',
+      module: 'Fees',
+      recordId: discrepancyId,
+      summary: `Marked fee discrepancy ${discrepancyId} as ${status}`,
+    });
+    hmsStore.emit();
+    return withDelay(item);
   },
 };

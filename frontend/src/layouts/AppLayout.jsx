@@ -360,15 +360,14 @@ export function AppLayout() {
               <Menu size={18} aria-hidden="true" />
             </button>
 
-            <form onSubmit={handleSearchSubmit} style={{ display: 'flex', alignItems: 'center' }}>
+            <form onSubmit={handleSearchSubmit} className="topbar-search-form">
               <input
                 type="search"
-                className="form-control"
+                className="form-control topbar-search-input"
                 placeholder="Quick search student, room, ticket..."
                 aria-label="Quick search"
                 value={quickSearch}
                 onChange={(e) => setQuickSearch(e.target.value)}
-                style={{ width: 230, maxWidth: '38vw', minHeight: 36 }}
               />
             </form>
           </div>

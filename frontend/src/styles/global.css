@@ -238,6 +238,18 @@ textarea {
   min-width: 0;
 }
 
+.topbar-search-form {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.topbar-search-input {
+  width: 240px;
+  max-width: 38vw;
+  min-height: 36px;
+}
+
 .topbar-right {
   display: flex;
   align-items: center;
@@ -299,6 +311,33 @@ textarea {
 
   .desktop-only {
     display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .topbar-left {
+    flex: 1 1 100%;
+  }
+
+  .topbar-search-form {
+    flex: 1 1 auto;
+  }
+
+  .topbar-search-input {
+    width: 100%;
+    max-width: none;
+  }
+
+  .topbar-right {
+    width: 100%;
+    justify-content: space-between;
   }
 }
 
@@ -633,6 +672,24 @@ textarea {
   letter-spacing: 0.03em;
   border-bottom: 1px solid var(--border-light);
   white-space: nowrap;
+}
+
+.table-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.table-sort-btn:hover {
+  color: var(--color-primary);
 }
 
 .data-table td {

@@ -1,5 +1,12 @@
-import React from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight } from 'lucide-react';
+
+function getComparableValue(row, col) {
+  if (col.sortValue) return col.sortValue(row);
+  const raw = row[col.key];
+  if (raw === null || raw === undefined) return '';
+  return raw;
+}
 
 export function ResponsiveTable({
   columns,
@@ -11,10 +18,39 @@ export function ResponsiveTable({
   onPageChange,
   renderMobileHeader,
 }) {
-  const total = totalCount ?? rows.length;
+  const [sortConfig, setSortConfig] = useState({ key: null, direction: 'asc' });
+
+  const sortedRows = useMemo(() => {
+    if (!sortConfig.key) return rows;
+    const col = columns.find((c) => c.key === sortConfig.key);
+    if (!col) return rows;
+
+    const factor = sortConfig.direction === 'asc' ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      const va = getComparableValue(a, col);
+      const vb = getComparableValue(b, col);
+      if (typeof va === 'number' && typeof vb === 'number') {
+        return (va - vb) * factor;
+      }
+      if (typeof va === 'boolean' && typeof vb === 'boolean') {
+        return ((va === vb ? 0 : va ? 1 : -1)) * factor;
+      }
+      return String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' }) * factor;
+    });
+  }, [rows, columns, sortConfig]);
+
+  const handleSort = (key) => {
+    setSortConfig((prev) => {
+      if (prev.key !== key) return { key, direction: 'asc' };
+      if (prev.direction === 'asc') return { key, direction: 'desc' };
+      return { key: null, direction: 'asc' };
+    });
+  };
+
+  const total = totalCount ?? sortedRows.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const startIdx = (page - 1) * pageSize;
-  const visibleRows = totalCount !== undefined ? rows : rows.slice(startIdx, startIdx + pageSize);
+  const visibleRows = totalCount !== undefined ? sortedRows : sortedRows.slice(startIdx, startIdx + pageSize);
 
   return (
     <div>
@@ -23,11 +59,41 @@ export function ResponsiveTable({
         <table className="data-table">
           <thead>
             <tr>
-              {columns.map((col) => (
-                <th key={col.key} style={col.thStyle}>
-                  {col.label}
-                </th>
-              ))}
+              {columns.map((col) => {
+                const isSorted = sortConfig.key === col.key;
+                const ariaSort = col.sortable
+                  ? isSorted
+                    ? sortConfig.direction === 'asc'
+                      ? 'ascending'
+                      : 'descending'
+                    : 'none'
+                  : undefined;
+
+                return (
+                  <th key={col.key} style={col.thStyle} aria-sort={ariaSort}>
+                    {col.sortable ? (
+                      <button
+                        type="button"
+                        className="table-sort-btn"
+                        onClick={() => handleSort(col.key)}
+                      >
+                        <span>{col.label}</span>
+                        {isSorted ? (
+                          sortConfig.direction === 'asc' ? (
+                            <ArrowUp size={13} aria-hidden="true" />
+                          ) : (
+                            <ArrowDown size={13} aria-hidden="true" />
+                          )
+                        ) : (
+                          <ArrowUpDown size={13} style={{ opacity: 0.45 }} aria-hidden="true" />
+                        )}
+                      </button>
+                    ) : (
+                      col.label
+                    )}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>

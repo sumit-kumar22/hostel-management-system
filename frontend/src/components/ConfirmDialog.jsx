@@ -6,6 +6,7 @@ export function ConfirmDialog({
   open,
   title,
   message,
+  error = '',
   confirmLabel = 'Confirm',
   confirmVariant = 'primary',
   loading = false,
@@ -33,9 +34,16 @@ export function ConfirmDialog({
         </>
       }
     >
-      <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-        <AlertTriangle size={22} style={{ color: 'var(--color-warning)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-        <p style={{ margin: 0, color: 'var(--text-secondary)' }}>{message}</p>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+          <AlertTriangle size={22} style={{ color: 'var(--color-warning)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <p style={{ margin: 0, color: 'var(--text-secondary)' }}>{message}</p>
+        </div>
+        {error && (
+          <div className="alert alert-danger" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
       </div>
     </Modal>
   );

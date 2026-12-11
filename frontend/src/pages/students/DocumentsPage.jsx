@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FileText, Upload } from 'lucide-react';
+import { jsPDF } from 'jspdf';
 import { DataStateWrapper } from '../../components/DataStateWrapper';
 import { FormField } from '../../components/FormField';
 import { Modal } from '../../components/Modal';
@@ -8,10 +9,13 @@ import { StatusBadge } from '../../components/StatusBadge';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { useHmsVersion } from '../../hooks/useHmsSubscription';
+import { apiRequest, USE_MOCKS } from '../../services/apiClient';
 import { hmsStore } from '../../services/hmsStore';
 import { formatDateIST } from '../../utils/formatters';
 import { ROLES } from '../../utils/permissions';
 import { validateFileUpload } from '../../utils/validators';
+
+const sessionUploadedBlobs = new Map();
 
 export function DocumentsPage() {
   const { user } = useAuth();
@@ -25,7 +29,24 @@ export function DocumentsPage() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [fileError, setFileError] = useState('');
 
-  useEffect(() => {
+  const loadDocs = async () => {
+    if (!USE_MOCKS) {
+      const data = await apiRequest('/documents');
+      const stuList = await apiRequest('/students').then((r) => r.students || []);
+      const mapped = (data.documents || []).map((d) => {
+        const st = stuList.find((s) => String(s._id) === String(d.studentId));
+        return {
+          ...d,
+          id: d._id,
+          studentName: st?.name || '—',
+          admissionNo: st?.admissionNo || '—',
+          uploadedAt: d.createdAt,
+        };
+      });
+      setDocs(mapped);
+      return;
+    }
+
     let items = hmsStore.state.documents.map((d) => {
       const st = hmsStore.state.students.find((s) => s.id === d.studentId);
       return { ...d, studentName: st?.name || '—', admissionNo: st?.admissionNo || '—' };
@@ -36,9 +57,13 @@ export function DocumentsPage() {
       items = items.filter((d) => (user.wardStudentIds || []).includes(d.studentId));
     }
     setDocs(items);
+  };
+
+  useEffect(() => {
+    loadDocs().catch((err) => addToast(err.message, 'error'));
   }, [user, version]);
 
-  const handleUpload = (e) => {
+  const handleUpload = async (e) => {
     e.preventDefault();
     const err = validateFileUpload(selectedFile);
     if (err) {
@@ -46,7 +71,28 @@ export function DocumentsPage() {
       return;
     }
     setFileError('');
+
+    if (!USE_MOCKS) {
+      try {
+        const fd = new FormData();
+        fd.append('file', selectedFile);
+        fd.append('type', docType);
+        if (![ROLES.STUDENT, ROLES.GUARDIAN].includes(user?.role)) {
+          fd.append('studentId', studentId);
+        }
+        await apiRequest('/documents', { method: 'POST', body: fd });
+        addToast('Document uploaded securely to private storage.', 'success');
+        setUploadOpen(false);
+        setSelectedFile(null);
+        await loadDocs();
+      } catch (uploadErr) {
+        addToast(uploadErr.message, 'error');
+      }
+      return;
+    }
+
     const id = hmsStore.nextId('DOC');
+    sessionUploadedBlobs.set(id, selectedFile);
     hmsStore.state.documents.unshift({
       id,
       studentId,
@@ -69,6 +115,82 @@ export function DocumentsPage() {
     addToast('Document uploaded to private demo storage.', 'success');
     setUploadOpen(false);
     setSelectedFile(null);
+  };
+
+  const handleDownload = async (doc) => {
+    if (!USE_MOCKS) {
+      try {
+        const linkData = await apiRequest(`/documents/${doc.id}/download-link`);
+        const baseOrigin = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1').replace(/\/api\/v1\/?$/, '');
+        const fullUrl = `${baseOrigin}${linkData.downloadUrl}`;
+        const a = document.createElement('a');
+        a.href = fullUrl;
+        a.download = doc.fileName || 'document.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        addToast(`Downloading ${doc.fileName}...`, 'success');
+      } catch (err) {
+        addToast(err.message, 'error');
+      }
+      return;
+    }
+
+    // If user uploaded an actual file during this session, download that exact blob
+    const cachedBlob = sessionUploadedBlobs.get(doc.id);
+    if (cachedBlob) {
+      const url = URL.createObjectURL(cachedBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = doc.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      addToast(`Downloaded ${doc.fileName}.`, 'success');
+      return;
+    }
+
+    // For seeded demo documents, generate a genuine sample PDF clearly marked DEMO
+    const pdf = new jsPDF({ unit: 'pt', format: 'a4' });
+    pdf.setFillColor(30, 58, 138);
+    pdf.rect(0, 0, 595, 72, 'F');
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFontSize(16);
+    pdf.text('VASATIQ HOSTEL MANAGEMENT — DEMO DOCUMENT COPY', 36, 44);
+
+    pdf.setTextColor(180, 83, 9);
+    pdf.setFontSize(11);
+    pdf.text('WATERMARK: DEMO MODE SAMPLE PDF (NOT AN OFFICIAL LEGAL RECORD)', 36, 98);
+
+    pdf.setTextColor(15, 23, 42);
+    pdf.setFontSize(12);
+    const lines = [
+      `Document ID: ${doc.id}`,
+      `Document Type: ${doc.type}`,
+      `Original File Name: ${doc.fileName}`,
+      `Student: ${doc.studentName} (${doc.admissionNo})`,
+      `Verification Status: ${doc.status}`,
+      `Uploaded On: ${formatDateIST(doc.uploadedAt)}`,
+      `Retention Until: ${doc.retentionUntil || '2030-05-31'}`,
+      `Generated For Demo Preview By: ${user?.name || 'Authorized User'}`,
+    ];
+    lines.forEach((line, i) => pdf.text(line, 36, 136 + i * 26));
+
+    const downloadName = doc.fileName.toLowerCase().endsWith('.pdf')
+      ? doc.fileName
+      : `${doc.fileName.replace(/\.[^.]+$/, '')}-demo.pdf`;
+    pdf.save(downloadName);
+
+    hmsStore.appendAudit({
+      actor: user?.name || 'User',
+      action: 'DOCUMENT_DOWNLOADED',
+      module: 'Documents',
+      recordId: doc.id,
+      summary: `Downloaded demo sample PDF for ${doc.fileName}`,
+    });
+    hmsStore.emit();
+    addToast(`Downloaded ${downloadName} (Demo PDF).`, 'success');
   };
 
   const handleVerify = (doc) => {
@@ -121,7 +243,7 @@ export function DocumentsPage() {
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => addToast(`Short-lived signed download link generated for ${r.fileName} (Demo).`, 'info')}
+            onClick={() => handleDownload(r)}
           >
             Download
           </button>

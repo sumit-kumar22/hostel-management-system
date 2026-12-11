@@ -54,11 +54,13 @@ export function StudentsPage() {
     {
       key: 'admissionNo',
       label: 'Admission No',
+      sortable: true,
       render: (r) => <strong>{r.admissionNo}</strong>,
     },
     {
       key: 'name',
       label: 'Student',
+      sortable: true,
       render: (r) => (
         <div>
           <div style={{ fontWeight: 600 }}>{r.name}</div>
@@ -71,11 +73,13 @@ export function StudentsPage() {
     {
       key: 'roomCode',
       label: 'Room / Bed',
+      sortable: true,
       render: (r) => `${r.roomCode} (${r.bedCode})`,
     },
     {
       key: 'guardianName',
       label: 'Guardian',
+      sortable: true,
       render: (r) => (
         <div>
           <div>{r.guardianName}</div>
@@ -86,6 +90,7 @@ export function StudentsPage() {
     {
       key: 'consentStatus',
       label: 'DPDP Consent',
+      sortable: true,
       render: (r) => (
         <StatusBadge
           status={r.consentStatus === 'Verified' || r.consentStatus.startsWith('Not Required') ? 'Verified' : 'Pending'}
@@ -96,6 +101,7 @@ export function StudentsPage() {
     {
       key: 'status',
       label: 'Status',
+      sortable: true,
       render: (r) => <StatusBadge status={r.status} />,
     },
     {

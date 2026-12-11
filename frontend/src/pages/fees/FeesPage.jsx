@@ -34,6 +34,16 @@ export function FeesPage() {
   const [receiptModal, setReceiptModal] = useState(null);
   const [reverseModal, setReverseModal] = useState(null);
   const [reverseReason, setReverseReason] = useState('');
+  const [discrepancyModal, setDiscrepancyModal] = useState(null);
+  const [discForm, setDiscForm] = useState({
+    category: 'Incorrect Fee Amount',
+    expectedRupees: '',
+    reason: '',
+  });
+  const [discErrors, setDiscErrors] = useState({});
+  const [discSubmitting, setDiscSubmitting] = useState(false);
+  const [resolveModal, setResolveModal] = useState(null);
+  const [resolveForm, setResolveForm] = useState({ status: 'Resolved', resolutionNote: '' });
 
   const [invForm, setInvForm] = useState({
     studentId: 'STU-1',
@@ -105,11 +115,68 @@ export function FeesPage() {
     }
   };
 
+  const handleOpenDiscrepancy = (inv) => {
+    setDiscErrors({});
+    setDiscForm({
+      category: 'Incorrect Fee Amount',
+      expectedRupees: '',
+      reason: '',
+    });
+    setDiscrepancyModal(inv);
+  };
+
+  const handleRaiseDiscrepancy = async (e) => {
+    e.preventDefault();
+    const errs = {};
+    if (!discForm.category.trim()) errs.category = 'Category is required.';
+    if (discForm.expectedRupees !== '' && (Number.isNaN(Number(discForm.expectedRupees)) || Number(discForm.expectedRupees) < 0)) {
+      errs.expectedRupees = 'Enter a valid non-negative amount.';
+    }
+    if (!discForm.reason.trim() || discForm.reason.trim().length < 10) {
+      errs.reason = 'Please describe the issue in at least 10 characters.';
+    }
+    setDiscErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+
+    setDiscSubmitting(true);
+    try {
+      const saved = await feeService.raiseDiscrepancy(
+        {
+          invoiceId: discrepancyModal.id,
+          category: discForm.category,
+          expectedRupees: discForm.expectedRupees,
+          reason: discForm.reason,
+        },
+        user
+      );
+      addToast(`Discrepancy ${saved.id || ''} submitted for ${discrepancyModal.id}.`, 'success');
+      setDiscrepancyModal(null);
+      setTab('discrepancies');
+    } catch (err) {
+      addToast(err.message, 'error');
+    } finally {
+      setDiscSubmitting(false);
+    }
+  };
+
+  const handleResolveDiscrepancy = async (e) => {
+    e.preventDefault();
+    try {
+      await feeService.decideDiscrepancy(resolveModal.id, resolveForm, user.name);
+      addToast(`Discrepancy ${resolveModal.id} marked ${resolveForm.status}.`, 'success');
+      setResolveModal(null);
+      setResolveForm({ status: 'Resolved', resolutionNote: '' });
+    } catch (err) {
+      addToast(err.message, 'error');
+    }
+  };
+
   const invoiceColumns = [
-    { key: 'id', label: 'Invoice #', render: (r) => <strong>{r.id}</strong> },
+    { key: 'id', label: 'Invoice #', sortable: true, render: (r) => <strong>{r.id}</strong> },
     {
       key: 'studentName',
       label: 'Student',
+      sortable: true,
       render: (r) => (
         <div>
           <div>{r.studentName}</div>
@@ -117,11 +184,11 @@ export function FeesPage() {
         </div>
       ),
     },
-    { key: 'description', label: 'Description' },
-    { key: 'netPayablePaise', label: 'Net Payable', render: (r) => formatPaise(r.netPayablePaise) },
-    { key: 'balancePaise', label: 'Balance Due', render: (r) => <strong>{formatPaise(r.balancePaise)}</strong> },
-    { key: 'dueDate', label: 'Due Date', render: (r) => formatDateIST(r.dueDate) },
-    { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+    { key: 'description', label: 'Description', sortable: true },
+    { key: 'netPayablePaise', label: 'Net Payable', sortable: true, render: (r) => formatPaise(r.netPayablePaise) },
+    { key: 'balancePaise', label: 'Balance Due', sortable: true, render: (r) => <strong>{formatPaise(r.balancePaise)}</strong> },
+    { key: 'dueDate', label: 'Due Date', sortable: true, render: (r) => formatDateIST(r.dueDate) },
+    { key: 'status', label: 'Status', sortable: true, render: (r) => <StatusBadge status={r.status} /> },
     {
       key: 'actions',
       label: 'Actions',
@@ -147,9 +214,7 @@ export function FeesPage() {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() =>
-                addToast(`Discrepancy enquiry logged for ${r.id} (Demo). Accounts desk notified.`, 'info')
-              }
+              onClick={() => handleOpenDiscrepancy(r)}
             >
               Raise Discrepancy
             </button>
@@ -160,14 +225,15 @@ export function FeesPage() {
   ];
 
   const receiptColumns = [
-    { key: 'receiptNumber', label: 'Receipt #', render: (r) => <strong>{r.receiptNumber}</strong> },
-    { key: 'studentName', label: 'Student', render: (r) => `${r.studentName} (${r.admissionNo})` },
-    { key: 'invoiceId', label: 'Invoice #' },
-    { key: 'amountPaise', label: 'Amount', render: (r) => formatPaise(r.amountPaise) },
-    { key: 'issuedAt', label: 'Issued On', render: (r) => formatDateTimeIST(r.issuedAt) },
+    { key: 'receiptNumber', label: 'Receipt #', sortable: true, render: (r) => <strong>{r.receiptNumber}</strong> },
+    { key: 'studentName', label: 'Student', sortable: true, render: (r) => `${r.studentName} (${r.admissionNo})` },
+    { key: 'invoiceId', label: 'Invoice #', sortable: true },
+    { key: 'amountPaise', label: 'Amount', sortable: true, render: (r) => formatPaise(r.amountPaise) },
+    { key: 'issuedAt', label: 'Issued On', sortable: true, render: (r) => formatDateTimeIST(r.issuedAt) },
     {
       key: 'status',
       label: 'Status',
+      sortable: true,
       render: (r) => <StatusBadge status={r.status === 'Valid' ? 'Paid' : 'Reversed'} label={r.status} />,
     },
     {
@@ -185,6 +251,36 @@ export function FeesPage() {
           )}
         </div>
       ),
+    },
+  ];
+
+  const discrepancyColumns = [
+    { key: 'id', label: 'Discrepancy #', sortable: true, render: (r) => <strong>{r.id}</strong> },
+    { key: 'invoiceId', label: 'Invoice #', sortable: true },
+    { key: 'studentName', label: 'Student', sortable: true, render: (r) => `${r.studentName} (${r.admissionNo})` },
+    { key: 'category', label: 'Category', sortable: true },
+    { key: 'reason', label: 'Details' },
+    { key: 'status', label: 'Status', sortable: true, render: (r) => <StatusBadge status={r.status} /> },
+    {
+      key: 'actions',
+      label: 'Resolution',
+      render: (r) =>
+        canManageFees && r.status === 'Under Review' ? (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              setResolveForm({ status: 'Resolved', resolutionNote: '' });
+              setResolveModal(r);
+            }}
+          >
+            Review / Resolve
+          </button>
+        ) : (
+          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            {r.resolutionNote || 'Awaiting accounts review'}
+          </span>
+        ),
     },
   ];
 
@@ -217,6 +313,9 @@ export function FeesPage() {
         <button type="button" className={`tab-btn ${tab === 'plans' ? 'active' : ''}`} onClick={() => setTab('plans')}>
           Fee Structures ({overview?.feeStructures.length || 0})
         </button>
+        <button type="button" className={`tab-btn ${tab === 'discrepancies' ? 'active' : ''}`} onClick={() => setTab('discrepancies')}>
+          Discrepancies ({overview?.discrepancies?.length || 0})
+        </button>
       </div>
 
       {tab === 'invoices' && (
@@ -243,13 +342,25 @@ export function FeesPage() {
 
       <DataStateWrapper
         loading={loading}
-        empty={tab === 'invoices' ? (overview?.invoices.length || 0) === 0 : tab === 'receipts' ? (overview?.receipts.length || 0) === 0 : false}
+        empty={
+          tab === 'invoices'
+            ? (overview?.invoices.length || 0) === 0
+            : tab === 'receipts'
+              ? (overview?.receipts.length || 0) === 0
+              : tab === 'discrepancies'
+                ? (overview?.discrepancies?.length || 0) === 0
+                : false
+        }
+        emptyTitle={tab === 'discrepancies' ? 'No fee discrepancies logged' : undefined}
       >
         {tab === 'invoices' && (
           <ResponsiveTable columns={invoiceColumns} rows={overview?.invoices || []} renderMobileHeader={(r) => `${r.id} · ${r.studentName}`} />
         )}
         {tab === 'receipts' && (
           <ResponsiveTable columns={receiptColumns} rows={overview?.receipts || []} renderMobileHeader={(r) => r.receiptNumber} />
+        )}
+        {tab === 'discrepancies' && (
+          <ResponsiveTable columns={discrepancyColumns} rows={overview?.discrepancies || []} renderMobileHeader={(r) => `${r.id} · ${r.invoiceId}`} />
         )}
         {tab === 'plans' && (
           <div className="grid grid-cols-3">
@@ -409,6 +520,110 @@ export function FeesPage() {
             <textarea id="rcp-reason" className="form-control" rows={3} value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} required />
           </FormField>
         </form>
+      </Modal>
+
+      {/* Raise Fee Discrepancy Modal */}
+      <Modal
+        open={Boolean(discrepancyModal)}
+        title={`Raise Fee Discrepancy — ${discrepancyModal?.id || ''}`}
+        onClose={() => setDiscrepancyModal(null)}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setDiscrepancyModal(null)} disabled={discSubmitting}>
+              Cancel
+            </button>
+            <button type="submit" form="discrepancy-form" className="btn btn-primary" disabled={discSubmitting}>
+              {discSubmitting ? 'Submitting...' : 'Submit Discrepancy'}
+            </button>
+          </>
+        }
+      >
+        {discrepancyModal && (
+          <form id="discrepancy-form" onSubmit={handleRaiseDiscrepancy} noValidate style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="alert alert-info">
+              <span>
+                Invoice <strong>{discrepancyModal.id}</strong> · Net Payable: <strong>{formatPaise(discrepancyModal.netPayablePaise)}</strong> · Balance Due: <strong>{formatPaise(discrepancyModal.balancePaise)}</strong>
+              </span>
+            </div>
+            <FormField label="Discrepancy Category" htmlFor="dsc-cat" required error={discErrors.category}>
+              <select
+                id="dsc-cat"
+                className="form-control"
+                value={discForm.category}
+                onChange={(e) => setDiscForm({ ...discForm, category: e.target.value })}
+              >
+                <option value="Incorrect Fee Amount">Incorrect Fee Amount</option>
+                <option value="Missing Payment / Receipt">Missing Payment / Receipt</option>
+                <option value="Concession Not Applied">Concession Not Applied</option>
+                <option value="Duplicate Charge">Duplicate Charge</option>
+                <option value="Other">Other</option>
+              </select>
+            </FormField>
+            <FormField label="Expected / Disputed Amount (₹, optional)" htmlFor="dsc-amt" error={discErrors.expectedRupees}>
+              <input
+                id="dsc-amt"
+                type="number"
+                min={0}
+                className="form-control"
+                placeholder="e.g. 12000"
+                value={discForm.expectedRupees}
+                onChange={(e) => setDiscForm({ ...discForm, expectedRupees: e.target.value })}
+              />
+            </FormField>
+            <FormField label="Detailed Reason & Reference" htmlFor="dsc-reason" required error={discErrors.reason}>
+              <textarea
+                id="dsc-reason"
+                className="form-control"
+                rows={3}
+                placeholder="Explain the billing or payment discrepancy (minimum 10 characters)..."
+                value={discForm.reason}
+                onChange={(e) => setDiscForm({ ...discForm, reason: e.target.value })}
+              />
+            </FormField>
+          </form>
+        )}
+      </Modal>
+
+      {/* Accounts Review Discrepancy Modal */}
+      <Modal
+        open={Boolean(resolveModal)}
+        title={`Review Discrepancy ${resolveModal?.id || ''}`}
+        onClose={() => setResolveModal(null)}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setResolveModal(null)}>Cancel</button>
+            <button type="submit" form="resolve-dsc-form" className="btn btn-primary">Save Decision</button>
+          </>
+        }
+      >
+        {resolveModal && (
+          <form id="resolve-dsc-form" onSubmit={handleResolveDiscrepancy} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+              <strong>{resolveModal.invoiceId}</strong> · {resolveModal.category}: {resolveModal.reason}
+            </div>
+            <FormField label="Decision" htmlFor="res-status" required>
+              <select
+                id="res-status"
+                className="form-control"
+                value={resolveForm.status}
+                onChange={(e) => setResolveForm({ ...resolveForm, status: e.target.value })}
+              >
+                <option value="Resolved">Resolved</option>
+                <option value="Rejected">Rejected</option>
+              </select>
+            </FormField>
+            <FormField label="Resolution Note" htmlFor="res-note" required>
+              <textarea
+                id="res-note"
+                className="form-control"
+                rows={3}
+                value={resolveForm.resolutionNote}
+                onChange={(e) => setResolveForm({ ...resolveForm, resolutionNote: e.target.value })}
+                required
+              />
+            </FormField>
+          </form>
+        )}
       </Modal>
     </div>
   );

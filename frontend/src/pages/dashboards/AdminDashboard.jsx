@@ -229,7 +229,7 @@ export function AdminDashboard() {
 
       {/* Charts + Activity */}
       <div className="grid grid-cols-3">
-        <div className="card">
+        <div className="card" style={{ minWidth: 0 }}>
           <div className="card-header">
             <div>
               <h2 className="card-title">Bed Allotment Overview</h2>
@@ -239,16 +239,19 @@ export function AdminDashboard() {
               View all
             </Link>
           </div>
-          <div style={{ height: 210 }}>
-            <ResponsiveContainer width="100%" height="100%">
+          <div style={{ width: '100%', minWidth: 0, height: 210 }}>
+            <ResponsiveContainer width="100%" height={210} minWidth={200}>
               <PieChart>
                 <Pie
                   data={bedChartData}
                   dataKey="value"
                   nameKey="name"
+                  cx="50%"
+                  cy="50%"
                   innerRadius={52}
                   outerRadius={78}
                   paddingAngle={2}
+                  isAnimationActive={false}
                 >
                   {bedChartData.map((entry) => (
                     <Cell key={entry.name} fill={BED_COLORS[entry.name] || '#64748b'} />

@@ -22,49 +22,87 @@ import {
   INITIAL_STUDENTS,
   INITIAL_TRANSFER_REQUESTS,
 } from '../mocks/seedData';
+import { USE_MOCKS } from './apiClient';
 
 const clone = (obj) => JSON.parse(JSON.stringify(obj));
+const DEMO_STORE_KEY = 'hms_demo_store_v1';
+
+function createInitialState() {
+  return {
+    hostels: clone(INITIAL_HOSTELS),
+    buildings: clone(INITIAL_BUILDINGS),
+    floors: clone(INITIAL_FLOORS),
+    rooms: clone(INITIAL_ROOMS),
+    beds: clone(INITIAL_BEDS),
+    guardians: clone(INITIAL_GUARDIANS),
+    students: clone(INITIAL_STUDENTS),
+    consents: clone(INITIAL_CONSENTS),
+    allocations: clone(INITIAL_ALLOCATIONS),
+    transferRequests: clone(INITIAL_TRANSFER_REQUESTS),
+    feeStructures: clone(INITIAL_FEE_STRUCTURES),
+    invoices: clone(INITIAL_INVOICES),
+    payments: clone(INITIAL_PAYMENTS),
+    receipts: clone(INITIAL_RECEIPTS),
+    discrepancies: [],
+    refunds: [],
+    complaints: clone(INITIAL_COMPLAINTS),
+    maintenanceTasks: clone(INITIAL_MAINTENANCE_TASKS),
+    leaves: clone(INITIAL_LEAVES),
+    notices: clone(INITIAL_NOTICES),
+    staff: clone(INITIAL_STAFF),
+    notifications: clone(INITIAL_NOTIFICATIONS),
+    auditLogs: clone(INITIAL_AUDIT_LOGS),
+    documents: clone(INITIAL_DOCUMENTS),
+    supportRequests: [],
+    receiptCounter: 4,
+    idCounter: 500,
+  };
+}
 
 /**
- * In-memory reactive store for Phase 1 frontend.
- * All mutations append to auditLogs and notify subscribers.
- * In Phase 2, individual service methods will call /api/v1/* endpoints.
+ * In-memory reactive store for Phase 1 frontend demo mode.
+ * Persists demo state ONLY in sessionStorage while USE_MOCKS is true.
+ * Real mode uses the backend API and never relies on browser mock storage.
  */
 class HmsMockStore {
   constructor() {
-    this.reset();
     this.listeners = new Set();
+    this.state = this.loadState();
+  }
+
+  loadState() {
+    if (USE_MOCKS && typeof window !== 'undefined' && window.sessionStorage) {
+      try {
+        const raw = window.sessionStorage.getItem(DEMO_STORE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return { ...createInitialState(), ...parsed };
+        }
+      } catch {
+        // Ignore storage read errors and fall back to fresh seed data
+      }
+    }
+    return createInitialState();
+  }
+
+  persistDemoState() {
+    if (!USE_MOCKS || typeof window === 'undefined' || !window.sessionStorage) return;
+    try {
+      window.sessionStorage.setItem(DEMO_STORE_KEY, JSON.stringify(this.state));
+    } catch {
+      // Ignore quota exceeded / private mode errors cleanly
+    }
   }
 
   reset() {
-    this.state = {
-      hostels: clone(INITIAL_HOSTELS),
-      buildings: clone(INITIAL_BUILDINGS),
-      floors: clone(INITIAL_FLOORS),
-      rooms: clone(INITIAL_ROOMS),
-      beds: clone(INITIAL_BEDS),
-      guardians: clone(INITIAL_GUARDIANS),
-      students: clone(INITIAL_STUDENTS),
-      consents: clone(INITIAL_CONSENTS),
-      allocations: clone(INITIAL_ALLOCATIONS),
-      transferRequests: clone(INITIAL_TRANSFER_REQUESTS),
-      feeStructures: clone(INITIAL_FEE_STRUCTURES),
-      invoices: clone(INITIAL_INVOICES),
-      payments: clone(INITIAL_PAYMENTS),
-      receipts: clone(INITIAL_RECEIPTS),
-      refunds: [],
-      complaints: clone(INITIAL_COMPLAINTS),
-      maintenanceTasks: clone(INITIAL_MAINTENANCE_TASKS),
-      leaves: clone(INITIAL_LEAVES),
-      notices: clone(INITIAL_NOTICES),
-      staff: clone(INITIAL_STAFF),
-      notifications: clone(INITIAL_NOTIFICATIONS),
-      auditLogs: clone(INITIAL_AUDIT_LOGS),
-      documents: clone(INITIAL_DOCUMENTS),
-      supportRequests: [],
-      receiptCounter: 4,
-      idCounter: 500,
-    };
+    this.state = createInitialState();
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      try {
+        window.sessionStorage.removeItem(DEMO_STORE_KEY);
+      } catch {
+        // Ignore storage removal errors
+      }
+    }
   }
 
   subscribe(fn) {
@@ -73,6 +111,7 @@ class HmsMockStore {
   }
 
   emit() {
+    this.persistDemoState();
     this.listeners.forEach((fn) => fn(this.state));
   }
 

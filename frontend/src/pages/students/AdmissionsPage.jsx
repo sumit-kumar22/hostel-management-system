@@ -15,37 +15,69 @@ import { isMinor } from '../../utils/formatters';
 import { ROLES } from '../../utils/permissions';
 import { isValidEmail, isValidIndianPhone } from '../../utils/validators';
 
+const ADMISSION_DRAFT_KEY = 'hms_draft_admission_v1';
+
+const DEFAULT_ADMISSION_FORM = {
+  admissionNo: '',
+  name: '',
+  dob: '2011-06-15',
+  genderCategory: 'Boys',
+  phone: '',
+  email: '',
+  classCourse: 'Class X',
+  address: '',
+  guardianName: '',
+  guardianRelationship: 'Father',
+  guardianPhone: '',
+  guardianEmail: '',
+  maskedIdProof: '',
+  submitNow: true,
+};
+
+function readAdmissionDraft() {
+  if (typeof window === 'undefined' || !window.sessionStorage) return null;
+  try {
+    const raw = window.sessionStorage.getItem(ADMISSION_DRAFT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AdmissionsPage() {
   const { user } = useAuth();
   const { academicYear } = useAcademicYear();
   const { addToast } = useToast();
   const version = useHmsVersion();
 
+  const initialDraft = readAdmissionDraft();
+
   const [students, setStudents] = useState([]);
   const [consents, setConsents] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(Boolean(initialDraft?.open));
   const [confirmAction, setConfirmAction] = useState(null);
+  const [confirmError, setConfirmError] = useState('');
   const [reviewModal, setReviewModal] = useState(null);
   const [reviewNotes, setReviewNotes] = useState('');
 
-  const [form, setForm] = useState({
-    admissionNo: '',
-    name: '',
-    dob: '2011-06-15',
-    genderCategory: 'Boys',
-    phone: '',
-    email: '',
-    classCourse: 'Class X',
-    address: '',
-    guardianName: '',
-    guardianRelationship: 'Father',
-    guardianPhone: '',
-    guardianEmail: '',
-    maskedIdProof: '',
-    submitNow: true,
-  });
+  const [form, setForm] = useState(
+    initialDraft?.form ? { ...DEFAULT_ADMISSION_FORM, ...initialDraft.form } : DEFAULT_ADMISSION_FORM
+  );
   const [formErrors, setFormErrors] = useState({});
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    try {
+      if (createOpen) {
+        window.sessionStorage.setItem(ADMISSION_DRAFT_KEY, JSON.stringify({ open: true, form }));
+      } else {
+        window.sessionStorage.removeItem(ADMISSION_DRAFT_KEY);
+      }
+    } catch {
+      // Ignore storage write errors cleanly
+    }
+  }, [createOpen, form]);
 
   const isGuardian = user?.role === ROLES.GUARDIAN;
   const isAdmin = [ROLES.SUPER_ADMIN, ROLES.HOSTEL_ADMIN].includes(user?.role);
@@ -91,13 +123,22 @@ export function AdmissionsPage() {
     try {
       await studentService.createAdmission({ ...form, academicYear }, user.name);
       addToast('Admission application saved.', 'success');
+      setForm(DEFAULT_ADMISSION_FORM);
+      setFormErrors({});
       setCreateOpen(false);
     } catch (err) {
       addToast(err.message, 'error');
     }
   };
 
+  const handleCloseCreate = () => {
+    setCreateOpen(false);
+    setForm(DEFAULT_ADMISSION_FORM);
+    setFormErrors({});
+  };
+
   const handleStatusChange = async (studentId, nextStatus, notes = '') => {
+    setConfirmError('');
     try {
       await studentService.updateAdmissionStatus(studentId, nextStatus, {
         notes,
@@ -108,6 +149,7 @@ export function AdmissionsPage() {
       setReviewModal(null);
       setReviewNotes('');
     } catch (err) {
+      setConfirmError(err.message);
       addToast(err.message, 'error');
     }
   };
@@ -175,10 +217,11 @@ export function AdmissionsPage() {
   }
 
   const columns = [
-    { key: 'admissionNo', label: 'Admission No', render: (r) => <strong>{r.admissionNo}</strong> },
+    { key: 'admissionNo', label: 'Admission No', sortable: true, render: (r) => <strong>{r.admissionNo}</strong> },
     {
       key: 'name',
       label: 'Applicant',
+      sortable: true,
       render: (r) => (
         <div>
           <div style={{ fontWeight: 600 }}>{r.name}</div>
@@ -191,6 +234,7 @@ export function AdmissionsPage() {
     {
       key: 'documentsVerified',
       label: 'Documents',
+      sortable: true,
       render: (r) => (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <StatusBadge status={r.documentsVerified ? 'Verified' : 'Pending'} label={r.documentsVerified ? 'Verified' : 'Unverified'} />
@@ -205,6 +249,7 @@ export function AdmissionsPage() {
     {
       key: 'consentStatus',
       label: 'Guardian Consent',
+      sortable: true,
       render: (r) => (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <StatusBadge
@@ -223,7 +268,7 @@ export function AdmissionsPage() {
         </div>
       ),
     },
-    { key: 'status', label: 'Stage', render: (r) => <StatusBadge status={r.status} /> },
+    { key: 'status', label: 'Stage', sortable: true, render: (r) => <StatusBadge status={r.status} /> },
     {
       key: 'actions',
       label: 'Workflow Actions',
@@ -252,14 +297,15 @@ export function AdmissionsPage() {
               <button
                 type="button"
                 className="btn btn-accent btn-sm"
-                onClick={() =>
+                onClick={() => {
+                  setConfirmError('');
                   setConfirmAction({
                     student: r,
                     nextStatus: 'Active',
                     title: 'Activate Student Account',
                     message: `Activate ${r.name}? Minor accounts require verified guardian consent and verified documents.`,
-                  })
-                }
+                  });
+                }}
               >
                 Activate
               </button>
@@ -301,10 +347,10 @@ export function AdmissionsPage() {
         open={createOpen}
         title="New Student Admission"
         size="lg"
-        onClose={() => setCreateOpen(false)}
+        onClose={handleCloseCreate}
         footer={
           <>
-            <button type="button" className="btn btn-secondary" onClick={() => setCreateOpen(false)}>
+            <button type="button" className="btn btn-secondary" onClick={handleCloseCreate}>
               Cancel
             </button>
             <button type="submit" form="admission-form" className="btn btn-primary">
@@ -313,7 +359,7 @@ export function AdmissionsPage() {
           </>
         }
       >
-        <form id="admission-form" onSubmit={handleCreate} className="form-grid">
+        <form id="admission-form" onSubmit={handleCreate} className="form-grid" noValidate>
           <FormField label="Admission Number" htmlFor="adm-no" required error={formErrors.admissionNo}>
             <input
               id="adm-no"
@@ -458,8 +504,12 @@ export function AdmissionsPage() {
         open={Boolean(confirmAction)}
         title={confirmAction?.title}
         message={confirmAction?.message}
+        error={confirmError}
         confirmLabel="Confirm Activation"
-        onCancel={() => setConfirmAction(null)}
+        onCancel={() => {
+          setConfirmError('');
+          setConfirmAction(null);
+        }}
         onConfirm={() => handleStatusChange(confirmAction.student.id, confirmAction.nextStatus)}
       />
     </div>

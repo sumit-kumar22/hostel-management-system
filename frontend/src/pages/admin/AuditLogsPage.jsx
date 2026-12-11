@@ -18,10 +18,10 @@ export function AuditLogsPage() {
   }, [moduleFilter, search, version]);
 
   const columns = [
-    { key: 'timestamp', label: 'Time (IST)', render: (r) => formatDateTimeIST(r.timestamp) },
-    { key: 'actor', label: 'Actor' },
-    { key: 'module', label: 'Module', render: (r) => <span className="badge badge-info">{r.module}</span> },
-    { key: 'action', label: 'Action', render: (r) => <code style={{ fontSize: 12 }}>{r.action}</code> },
+    { key: 'timestamp', label: 'Time (IST)', sortable: true, render: (r) => formatDateTimeIST(r.timestamp) },
+    { key: 'actor', label: 'Actor', sortable: true },
+    { key: 'module', label: 'Module', sortable: true, render: (r) => <span className="badge badge-info">{r.module}</span> },
+    { key: 'action', label: 'Action', sortable: true, render: (r) => <code style={{ fontSize: 12 }}>{r.action}</code> },
     { key: 'summary', label: 'Summary' },
     { key: 'ip', label: 'IP', hideOnMobile: true },
   ];

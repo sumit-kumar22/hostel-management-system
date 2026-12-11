@@ -1,0 +1,25 @@
+# Node / JS
+node_modules/
+dist/
+build/
+.vite/
+.eslintcache
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Uploaded / runtime private files
+backend/uploads/
+uploads/
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/

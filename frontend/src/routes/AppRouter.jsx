@@ -56,6 +56,9 @@ export function AppRouter() {
   return (
     <BrowserRouter>
       <Routes>
+        {/* Standalone Full-Bleed Login Screen */}
+        <Route path="/login" element={<LoginPage />} />
+
         {/* Public Routes */}
         <Route element={<PublicLayout />}>
           <Route path="/" element={<LandingPage />} />
@@ -65,7 +68,6 @@ export function AppRouter() {
           <Route path="/contact" element={<PublicInfoPages page="contact" />} />
           <Route path="/privacy" element={<PublicInfoPages page="privacy" />} />
           <Route path="/terms" element={<PublicInfoPages page="terms" />} />
-          <Route path="/login" element={<LoginPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
         </Route>

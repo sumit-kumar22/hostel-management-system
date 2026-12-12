@@ -138,7 +138,7 @@ export function AdminDashboard() {
         <div>
           <h1 className="page-title">Admin Operations Dashboard</h1>
           <p className="page-description">
-            Release 1.0 live overview for Academic Year {academicYear} (only released modules shown).
+            Overview for Academic Year {academicYear}
           </p>
         </div>
         <div className="page-actions">

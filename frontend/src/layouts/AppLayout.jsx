@@ -33,10 +33,9 @@ import { noticeService } from '../services/noticeService';
 import { getDefaultRouteForRole, hasModuleAccess, ROLE_LABELS, ROLES } from '../utils/permissions';
 import { formatDateTimeIST } from '../utils/formatters';
 import { BrandLogo } from '../components/BrandLogo';
-import { DemoBadge } from '../components/FormField';
 
 export function AppLayout() {
-  const { user, logout, switchRole, demoUsers } = useAuth();
+  const { user, logout } = useAuth();
   const { academicYear, setAcademicYear, academicYears } = useAcademicYear();
   const navigate = useNavigate();
   const version = useHmsVersion();
@@ -53,12 +52,6 @@ export function AppLayout() {
   }, [user, version]);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
-
-  const handleRoleSwitch = async (e) => {
-    const nextRole = e.target.value;
-    const nextUser = await switchRole(nextRole);
-    navigate(getDefaultRouteForRole(nextUser.role));
-  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -315,34 +308,6 @@ export function AppLayout() {
       </aside>
 
       <div className={`app-main ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
-        <div className="demo-banner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <DemoBadge text="Phase 1 Demo (Mock Data)" />
-            <span>Release 1.0 MVP — All payments, approvals, and resets are simulated locally.</span>
-          </div>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-            <span>Demo Role Switcher:</span>
-            <select
-              aria-label="Switch demo role"
-              value={user?.role || ''}
-              onChange={handleRoleSwitch}
-              style={{
-                padding: '3px 8px',
-                borderRadius: 6,
-                border: '1px solid #d97706',
-                background: '#fff',
-                fontSize: 12,
-              }}
-            >
-              {demoUsers.map((du) => (
-                <option key={du.role} value={du.role}>
-                  {ROLE_LABELS[du.role]} ({du.name})
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
         <header className="topbar">
           <div className="topbar-left">
             <button

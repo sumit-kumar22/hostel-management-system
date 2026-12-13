@@ -20,6 +20,26 @@ Full-stack MERN web application for managing school hostel operations (admission
 └── README.md
 ```
 
+
+https://sumit-kumar22.github.io/hostel-management-system/
+
+1. Admin & Management Panel
+S.No.	Name          	Role	                Login ID / Email	Password
+1 	Vikram Deshmukh 	Super Admin / Owner 	super@hms.demo  	Demo@1234
+2 	Priya Nair	      Hostel Admin	        admin@hms.demo	  Demo@1234
+3	  Rajesh Kulkarni 	Warden	              warden@hms.demo	  Demo@1234
+4	  Meera Joshi	      Accountant	          accounts@hms.demo	Demo@1234
+
+2. Staff Panel
+S.No. 	Name        	Role              	Login ID / Email	 Password
+5	      Suresh Yadav	Maintenance Staff	  maint@hms.demo	   Demo@1234
+6	      Ramesh Pawar	Security Guard	    guard@hms.demo   	 Demo@1234
+
+3. Student & Guardian Panel
+S.No.   	Name	         Role    	      Admission ID / Login ID	  Password
+7	        Aarav Sharma	 Student	      ADM-2026-001            	Demo@1234
+8	        Anil Sharma	  Guardian	      guardian@hms.demo	        Demo@1234
+
 ## Running Locally
 
 ### 1. Backend API (Port 5000)

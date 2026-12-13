@@ -36,6 +36,7 @@ jobs:
         working-directory: frontend
         env:
           VITE_BASE_PATH: /${{ github.event.repository.name }}/
+          VITE_GITHUB_DEMO: 'true'
           VITE_APP_NAME: VASATIQ Hostel Management System
           VITE_DEFAULT_TIMEZONE: Asia/Kolkata
         run: npm run build

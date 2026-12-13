@@ -4,8 +4,10 @@
  * (`X-CSRF-Token` read from `hms_csrf` cookie). Never stores auth tokens in localStorage.
  */
 
-// Demo mock mode is strictly restricted to non-production builds
-export const USE_MOCKS = !import.meta.env.PROD && import.meta.env.VITE_USE_MOCKS !== 'false';
+// Demo mock mode is disabled in standard production (Vercel/Render), enabled only in local dev or static GitHub Pages showcase
+export const USE_MOCKS =
+  import.meta.env.VITE_GITHUB_DEMO === 'true' ||
+  (!import.meta.env.PROD && import.meta.env.VITE_USE_MOCKS !== 'false');
 
 // In production (Vercel), default to same-origin '/api/v1' rewritten to Render via vercel.json
 export const API_BASE = (

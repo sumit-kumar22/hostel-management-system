@@ -36,8 +36,8 @@ export function LoginPage() {
   const { login, verifyMfa, switchRole, demoUsers, loading } = useAuth();
   const navigate = useNavigate();
 
-  // Demo UI & Demo badge appear strictly in mock dev preview; never in production builds
-  const showDemoMode = USE_MOCKS && !import.meta.env.PROD;
+  // Demo UI & Demo badge appear strictly in local dev mock mode or GitHub Pages static showcase; never in Vercel/Render production builds
+  const showDemoMode = USE_MOCKS;
 
   const [identifier, setIdentifier] = useState(showDemoMode ? 'admin@hms.demo' : '');
   const [password, setPassword] = useState(showDemoMode ? 'demo1234' : '');
